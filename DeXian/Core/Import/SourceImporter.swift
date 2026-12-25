@@ -65,7 +65,7 @@ enum SourceImporter {
     /// （界面请使用 parseInBackground，避免大文件解析阻塞主线程）。
     static func parse(text: String, preferRss: Bool = false) -> ImportResult {
         var result = ImportResult()
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
         guard !trimmed.isEmpty else {
             result.warnings.append("内容为空")
             return result
@@ -241,15 +241,29 @@ enum SourceImporter {
                 break
             }
 
-            // 包装字段
+            // 通用包装保留当前类型偏好；订阅源专用包装强制按 RSS 识别。
             let wrapperKeys = ["data", "sources", "bookSources", "bookSourceList", "list",
-                               "items", "result", "results", "sourcesList", "content"]
+                               "items", "result", "results", "sourcesList", "content", "bookSource",
+                               "bookSourceData", "source", "sourceList", "sourceData", "payload"]
+            let rssWrapperKeys = ["rssSource", "rssSources", "rssSourceList",
+                                  "subscriptions", "subscriptionList", "feedSources"]
             var sawWrapper = false
-            for key in wrapperKeys {
-                guard let value = dictionary[key] else { continue }
-                sawWrapper = true
-                let inner = extract(from: value, preferRss: preferRss)
-                if !inner.isEmpty { return inner }
+            var wrapped = ImportResult()
+            for (keys, forceRss) in [(wrapperKeys, false), (rssWrapperKeys, true)] {
+                for key in keys {
+                    guard let value = dictionary[key] else { continue }
+                    sawWrapper = true
+                    let inner = extract(from: value, preferRss: forceRss || preferRss)
+                    wrapped.sources.append(contentsOf: inner.sources)
+                    wrapped.rssSources.append(contentsOf: inner.rssSources)
+                    wrapped.skipped += inner.skipped
+                    wrapped.warnings.append(contentsOf: inner.warnings)
+                }
+            }
+            if !wrapped.isEmpty {
+                wrapped.recognized = true
+                wrapped.detectedFormat = "包装的书源与订阅源合集"
+                return wrapped
             }
             if sawWrapper { result.recognized = true }
 
@@ -289,22 +303,11 @@ enum SourceImporter {
             var rssSources: [RssSource] = []
             var skipped = 0
             for item in array {
-                var dictionary: [String: Any]?
-                if let value = item as? [String: Any] {
-                    dictionary = value
-                } else if let text = item as? String {
-                    // 数组里放 JSON 字符串
-                    dictionary = text.jsonObject as? [String: Any]
-                }
-                guard let entry = dictionary else { skipped += 1; continue }
-                switch kindOf(entry, preferRss: preferRss) {
-                case .book:
-                    if let source = makeSource(entry) { sources.append(source) } else { skipped += 1 }
-                case .rss:
-                    if let source = makeRssSource(entry) { rssSources.append(source) } else { skipped += 1 }
-                case .none:
-                    skipped += 1
-                }
+                let inner = extract(from: item, preferRss: preferRss)
+                sources.append(contentsOf: inner.sources)
+                rssSources.append(contentsOf: inner.rssSources)
+                skipped += inner.skipped
+                if inner.isEmpty, inner.skipped == 0, !inner.recognized { skipped += 1 }
             }
             result.sources = sources
             result.rssSources = rssSources
@@ -406,7 +409,7 @@ enum SourceImporter {
             return object
         }
 
-        value = sanitizeJSON(value)
+        value = normalizeSingleQuotedStrings(sanitizeJSON(value))
         if let data = value.data(using: .utf8),
            let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) {
             return object
@@ -485,11 +488,118 @@ enum SourceImporter {
         return removeTrailingCommas(raw)
     }
 
+    /// 将 JS 风格单引号字符串转为 JSON 双引号，保留原有转义语义。
+    private static func normalizeSingleQuotedStrings(_ text: String) -> String {
+        guard text.contains("'") else { return text }
+        let bytes = Array(text.utf8)
+        var output: [UInt8] = []
+        output.reserveCapacity(bytes.count)
+        var index = 0
+        var inDoubleQuotedString = false
+        var escaped = false
+        while index < bytes.count {
+            let byte = bytes[index]
+            if inDoubleQuotedString {
+                output.append(byte)
+                if escaped { escaped = false }
+                else if byte == 0x5C { escaped = true }
+                else if byte == 0x22 { inDoubleQuotedString = false }
+                index += 1
+                continue
+            }
+            if byte == 0x22 {
+                inDoubleQuotedString = true
+                output.append(byte)
+                index += 1
+                continue
+            }
+            guard byte == 0x27 else {
+                output.append(byte)
+                index += 1
+                continue
+            }
+            output.append(0x22)
+            index += 1
+            var closed = false
+            while index < bytes.count {
+                let inner = bytes[index]
+                if inner == 0x27 {
+                    output.append(0x22)
+                    index += 1
+                    closed = true
+                    break
+                }
+                if inner == 0x22 {
+                    output.append(contentsOf: [0x5C, 0x22])
+                    index += 1
+                    continue
+                }
+                if inner == 0x5C, index + 1 < bytes.count {
+                    let next = bytes[index + 1]
+                    if next == 0x27 {
+                        output.append(0x27)
+                    } else if next == 0x22 {
+                        output.append(contentsOf: [0x5C, 0x5C, 0x5C, 0x22])
+                    } else {
+                        output.append(contentsOf: [0x5C, next])
+                    }
+                    index += 2
+                    continue
+                }
+                output.append(inner)
+                index += 1
+            }
+            if !closed { return text }
+        }
+        return String(bytes: output, encoding: .utf8) ?? text
+    }
+
     /// 去掉 ,} 与 ,] 里的多余逗号
     private static func removeTrailingCommas(_ text: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: ",\\s*([}\\]])") else { return text }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "$1")
+        let bytes = Array(text.utf8)
+        var output: [UInt8] = []
+        output.reserveCapacity(bytes.count)
+        var index = 0
+        var inString = false
+        var quote: UInt8 = 0
+        var escaped = false
+
+        while index < bytes.count {
+            let byte = bytes[index]
+            if inString {
+                output.append(byte)
+                if escaped {
+                    escaped = false
+                } else if byte == 0x5C {
+                    escaped = true
+                } else if byte == quote {
+                    inString = false
+                }
+                index += 1
+                continue
+            }
+            if byte == 0x22 || byte == 0x27 {
+                inString = true
+                quote = byte
+                output.append(byte)
+                index += 1
+                continue
+            }
+            if byte == 0x2C {
+                var next = index + 1
+                while next < bytes.count,
+                      bytes[next] == 0x20 || bytes[next] == 0x09 || bytes[next] == 0x0A || bytes[next] == 0x0D {
+                    next += 1
+                }
+                if next < bytes.count, bytes[next] == 0x7D || bytes[next] == 0x5D {
+                    index += 1
+                    continue
+                }
+            }
+            output.append(byte)
+            index += 1
+        }
+        return String(bytes: output, encoding: .utf8) ?? text
     }
 
     /// 在混杂文本中找出所有平衡的 JSON 片段（长的优先）。
@@ -557,7 +667,8 @@ enum SourceImporter {
         guard value.utf8.count > 24, !value.contains("{"), !value.contains("[") else { return false }
         for scalar in value.unicodeScalars {
             switch scalar {
-            case "A"..."Z", "a"..."z", "0"..."9", "+", "/", "=", "\n", "\r":
+            case "A"..."Z", "a"..."z", "0"..."9", "+", "/", "-", "_", "=", "\n", "\r", "\t", " ":
+
                 continue
             default:
                 return false
@@ -567,10 +678,10 @@ enum SourceImporter {
     }
 
     static func decodeBase64(_ text: String) -> String? {
-        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "\n", with: "")
-            .replacingOccurrences(of: "\r", with: "")
-        guard let data = Data(base64Encoded: value, options: .ignoreUnknownCharacters) else { return nil }
+        var value = text.unicodeScalars.filter { !$0.properties.isWhitespace }.map(String.init).joined()
+        value = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        if value.count % 4 != 0 { value += String(repeating: "=", count: 4 - value.count % 4) }
+        guard let data = Data(base64Encoded: value) else { return nil }
         if let gzip = GzipDecompressor.decompress(data) {
             return Charset.decode(gzip)
         }
@@ -579,8 +690,6 @@ enum SourceImporter {
 
     static func merge(existing: [BookSource], incoming: [BookSource]) -> (result: [BookSource], added: Int, updated: Int) {
         var indexMap: [String: Int] = [:]
-        // 先给已有数据去重：历史版本可能写下 id 重复的书源，
-        // 重复 id 进入 SwiftUI 列表会直接 fatalError 崩溃。
         var existingSeen = Set<String>()
         var merged = existing.filter { existingSeen.insert($0.id).inserted }
         for (offset, source) in merged.enumerated() {
