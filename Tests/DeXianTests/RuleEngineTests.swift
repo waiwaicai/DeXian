@@ -784,7 +784,162 @@ final class RuleEngineTests: XCTestCase {
         XCTAssertEqual(images, ["https://comic.test/img/9.jpg"])
     }
 
-    // MARK: 整本离线缓存
+    func testExtractImagesAcceptsUppercaseImgTag() {
+        let engine = SourceEngine(source: makeSource([
+            "bookSourceName": "大写图片标签",
+            "bookSourceUrl": "https://comic.test",
+            "bookSourceType": 2
+        ]))
+        let html = "<IMG SRC=\"/img/upper.webp\">"
+        let images = engine.extractImages(from: html, baseUrl: "https://comic.test/ch/1")
+        XCTAssertEqual(images, ["https://comic.test/img/upper.webp"])
+    }
+
+    func testExtractImagesSkipsBlankSourceAttribute() {
+        let engine = SourceEngine(source: makeSource([
+            "bookSourceName": "空白图片地址",
+            "bookSourceUrl": "https://comic.test",
+            "bookSourceType": 2
+        ]))
+        let html = "<img src=\"   \" data-src=\"/img/real.jpg\">"
+        let images = engine.extractImages(from: html, baseUrl: "https://comic.test/ch/1")
+        XCTAssertEqual(images, ["https://comic.test/img/real.jpg"])
+    }
+
+    func testTextAndHTMLPreservesTextAndImages() {
+        let analyzer = AnalyzeRule(content: """
+        <div id="content"><p>第一段</p><img src="/img/1.jpg"><p>第二段</p></div>
+        """)
+        analyzer.paragraphs = true
+
+        let result = analyzer.textAndHTML("@css:#content")
+
+        XCTAssertTrue(result.text.contains("第一段"))
+        XCTAssertTrue(result.text.contains("第二段"))
+        XCTAssertFalse(result.text.contains("<img"))
+        XCTAssertTrue(result.html.contains("<p>第一段</p>"))
+        XCTAssertTrue(result.html.contains("<img src=\"/img/1.jpg\">"))
+    }
+
+    func testTextAndHTMLEvaluatesJavaScriptOnlyOnce() {
+        var context = RuleContext(content: "source")
+        var evaluationCount = 0
+        context.evaluateJS = { _, _, _ in
+            evaluationCount += 1
+            return "<p>正文</p><img src=\"/img/1.jpg\">"
+        }
+        let analyzer = AnalyzeRule(context: context)
+
+        let result = analyzer.textAndHTML("@js:render()")
+
+        XCTAssertEqual(evaluationCount, 1)
+        XCTAssertTrue(result.html.contains("<img"))
+    }
+
+    func testContentComicFallbackDoesNotEvaluateRuleTwice() async throws {
+        let script = """
+        <js>
+        var count = Number(source.getVariable() || '0') + 1;
+        source.setVariable(String(count));
+        count == 1 ? '<p>正文</p>' : '<img src="/img/twice.jpg">';
+        </js>
+        """
+        let engine = SourceEngine(source: makeSource([
+            "bookSourceName": "漫画兜底单次求值",
+            "bookSourceUrl": "https://comic-fallback.test",
+            "bookSourceType": 2,
+            "ruleContent": ["content": script]
+        ]))
+        SourceVariableStore.shared[engine.sourceKey] = ""
+        defer { SourceVariableStore.shared[engine.sourceKey] = "" }
+        let chapterURL = "data:;base64," + Data("<html><body>chapter</body></html>".utf8).base64EncodedString()
+
+        let chapter = try await engine.content(chapterUrl: chapterURL)
+
+        XCTAssertEqual(chapter.text, "正文")
+        XCTAssertTrue(chapter.images.isEmpty)
+        XCTAssertEqual(engine.evaluateScript("source.getVariable()"), "1")
+    }
+
+    func testContentPaginationStopsOnRepeatedDataURL() async throws {
+        func dataURL(_ body: String) -> String {
+            "data:;base64," + Data(body.utf8).base64EncodedString()
+        }
+        let firstURL = dataURL("<div id=\"content\">第一页</div>")
+        let secondURL = dataURL("<div id=\"content\">第二页</div>")
+        let nextRule = """
+        <js>
+        baseUrl == '\(firstURL)' ? '\(secondURL)' : '\(firstURL)'
+        </js>
+        """
+        let engine = SourceEngine(source: makeSource([
+            "bookSourceName": "正文翻页防循环",
+            "bookSourceUrl": "https://pagination.test",
+            "ruleContent": [
+                "content": "@css:#content",
+                "nextContentUrl": nextRule
+            ]
+        ]))
+
+        let chapter = try await engine.content(chapterUrl: firstURL)
+
+        XCTAssertEqual(chapter.text, "第一页\n第二页")
+    }
+
+    func testTOCPaginationStopsOnRepeatedDataURL() async throws {
+        func dataURL(_ body: String) -> String {
+            "data:;base64," + Data(body.utf8).base64EncodedString()
+        }
+        let firstURL = dataURL("<a class=\"chapter\" href=\"/1\">第一章</a>")
+        let secondURL = dataURL("<a class=\"chapter\" href=\"/2\">第二章</a>")
+        let nextRule = """
+        <js>
+        baseUrl == '\(firstURL)' ? '\(secondURL)' : '\(firstURL)'
+        </js>
+        """
+        let engine = SourceEngine(source: makeSource([
+            "bookSourceName": "目录翻页防循环",
+            "bookSourceUrl": "https://pagination.test",
+            "ruleToc": [
+                "chapterList": "@css:.chapter",
+                "chapterName": "text",
+                "chapterUrl": "@href",
+                "nextTocUrl": nextRule
+            ]
+        ]))
+
+        let chapters = try await engine.toc(tocUrl: firstURL)
+
+        XCTAssertEqual(chapters.map(\.title), ["第一章", "第二章"])
+    }
+
+    func testComicPaginationStopsOnRepeatedDataURL() async throws {
+        func dataURL(_ body: String) -> String {
+            "data:;base64," + Data(body.utf8).base64EncodedString()
+        }
+        let firstURL = dataURL("<div id=\"content\"><img src=\"https://pagination.test/1.jpg\"></div>")
+        let secondURL = dataURL("<div id=\"content\"><img src=\"https://pagination.test/2.jpg\"></div>")
+        let nextRule = """
+        <js>
+        baseUrl == '\(firstURL)' ? '\(secondURL)' : '\(firstURL)'
+        </js>
+        """
+        let engine = SourceEngine(source: makeSource([
+            "bookSourceName": "漫画翻页防循环",
+            "bookSourceUrl": "https://pagination.test",
+            "bookSourceType": 2,
+            "ruleContent": [
+                "content": "@css:#content",
+                "nextContentUrl": nextRule
+            ]
+        ]))
+
+        let images = try await engine.comicImages(chapterUrl: firstURL)
+
+        XCTAssertEqual(images, ["https://pagination.test/1.jpg", "https://pagination.test/2.jpg"])
+    }
+
+
 
     func testChapterContentIsCodable() throws {
         let content = ChapterContent(text: "正文", images: ["https://a.test/1.jpg"], nextChapterUrl: nil)

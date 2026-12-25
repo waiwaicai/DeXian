@@ -33,6 +33,14 @@ final class SourceCompatibilityTests: XCTestCase {
         XCTAssertTrue(output.contains("文本"))
     }
 
+    func testPurifierSupportsSingleRegexString() {
+        let json = """
+        "广告[0-9]+"
+        """
+        let purifier = ContentPurifier(sourceRule: nil, userRulesJSON: json)
+        XCTAssertEqual(purifier.purify("正文广告123结束"), "正文结束")
+    }
+
     func testCleanContentUsesBuiltInPurifier() {
         let source = SourceImporter.makeSource([
             "bookSourceName": "净化源",
@@ -40,10 +48,163 @@ final class SourceCompatibilityTests: XCTestCase {
             "ruleContent": ["content": "body"]
         ])!
         let engine = SourceEngine(source: source)
-        let output = engine.cleanContent("正文。\n请记住本站域名 example.com\n结束。")
+        let output = engine.cleanContent("""
+        正文。
+        请记住本站域名 example.com
+        最新章节请访问 www.example.net
+        本站最新网址 https://example.org/path
+        最新章节请访问 www.ads.vip
+        结束。
+        """)
         XCTAssertTrue(output.contains("正文。"))
         XCTAssertFalse(output.contains("请记住本站域名"))
         XCTAssertTrue(output.contains("example.com"))
+        XCTAssertTrue(output.contains("www.example.net"))
+        XCTAssertTrue(output.contains("https://example.org/path"))
+        XCTAssertFalse(output.contains("ads.vip"))
+        XCTAssertTrue(output.contains("结束。"))
+    }
+
+    func testCleanContentAppliesSourceReplacementOnlyOnce() {
+        let source = SourceImporter.makeSource([
+            "bookSourceName": "单次替换源",
+            "bookSourceUrl": "https://replace.test",
+            "ruleContent": ["content": "body", "replaceRegex": "猫##小猫"]
+        ])!
+        let engine = SourceEngine(source: source)
+        XCTAssertEqual(engine.cleanContent("猫"), "小猫")
+    }
+
+    func testCleanContentAppliesUserPurifierRules() {
+        let previousRules = PurifierRulesStore.json
+        PurifierRulesStore.update("[{\"pattern\":\"用户广告\"}]")
+        defer { PurifierRulesStore.update(previousRules) }
+        let source = SourceImporter.makeSource([
+            "bookSourceName": "用户规则源",
+            "bookSourceUrl": "https://user-rules.test",
+            "ruleContent": ["content": "body"]
+        ])!
+        let engine = SourceEngine(source: source)
+        XCTAssertEqual(engine.cleanContent("正文。用户广告结束。"), "正文。结束。")
+    }
+
+    func testTrailingCommaCleanupPreservesStringValues() {
+        let json = """
+        {
+          "bookSourceName": "宽松 JSON",
+          "bookSourceUrl": "https://trailing.test",
+          "ruleContent": {
+            "content": "keep,}",
+            "replaceRegex": "keep,]",
+          },
+        }
+        """
+        guard let object = SourceImporter.parseJSON(json) as? [String: Any],
+              let rule = object["ruleContent"] as? [String: Any] else {
+            XCTFail("宽松 JSON 应能解析")
+            return
+        }
+        XCTAssertEqual(rule["content"] as? String, "keep,}")
+        XCTAssertEqual(rule["replaceRegex"] as? String, "keep,]")
+    }
+
+    func testImportTrimsUTF8BOM() {
+        let json = """
+        [{"bookSourceName":"BOM 源","bookSourceUrl":"https://bom.test"}]
+        """
+        let result = SourceImporter.parse(text: "\u{FEFF}" + json)
+        XCTAssertEqual(result.sources.count, 1)
+        XCTAssertEqual(result.sources.first?.bookSourceName, "BOM 源")
+    }
+
+    func testImportUnwrapsNestedSourceContainers() {
+        let json = """
+        {"payload":{"bookSourceData":{"sourceList":[
+          {"bookSourceName":"嵌套源","bookSourceUrl":"https://nested.test"}
+        ]}}}
+        """
+        let result = SourceImporter.parse(text: json)
+        XCTAssertEqual(result.sources.count, 1)
+        XCTAssertEqual(result.sources.first?.bookSourceUrl, "https://nested.test")
+    }
+
+    func testImportDecodesURLSafeBase64WithoutPadding() {
+        let json = """
+        [{"bookSourceName":"Base64 源","bookSourceUrl":"https://base64.test/?value=~~"}]
+        """
+        var encoded = Data(json.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+        while encoded.hasSuffix("=") { encoded.removeLast() }
+        encoded.insert("\n", at: encoded.index(encoded.startIndex, offsetBy: 12))
+        let result = SourceImporter.parse(text: encoded)
+        XCTAssertEqual(result.sources.count, 1)
+        XCTAssertEqual(result.sources.first?.bookSourceName, "Base64 源")
+    }
+
+    func testImportAcceptsSingleQuotedJSONAndEscapes() {
+        let json = """
+        {'bookSourceName':'It\'s "引号"','bookSourceUrl':'https://quotes.test?a=1&b=2',
+          'ruleContent':{'content':'line\nnext',},}
+        """
+        let result = SourceImporter.parse(text: json)
+        XCTAssertEqual(result.sources.count, 1)
+        XCTAssertEqual(result.sources.first?.bookSourceName, "It's \"引号\"")
+        XCTAssertEqual(result.sources.first?.ruleContent.content, "line\nnext")
+    }
+
+    func testImportRecursivelyExtractsNestedArraysAndStrings() {
+        let json = """
+        [[{"payload":[{"bookSourceName":"数组包装源","bookSourceUrl":"https://array-wrapper.test"}]}],
+         "{'bookSourceName':'字符串源','bookSourceUrl':'https://array-string.test',}"]
+        """
+        let result = SourceImporter.parse(text: json)
+        XCTAssertEqual(result.sources.count, 2)
+        XCTAssertEqual(result.skipped, 0)
+        XCTAssertEqual(Set(result.sources.map(\.bookSourceName)), ["数组包装源", "字符串源"])
+    }
+
+    func testImportPreservesMixedBookAndRssSourceWrappers() {
+        let json = """
+        {"bookSources":[{"bookSourceName":"混合书源","bookSourceUrl":"https://mixed-book.test"}],
+         "rssSources":[{"sourceName":"混合订阅","sourceUrl":"https://mixed-rss.test"}]}
+        """
+        let result = SourceImporter.parse(text: json)
+        XCTAssertEqual(result.sources.count, 1)
+        XCTAssertEqual(result.rssSources.count, 1)
+        XCTAssertEqual(result.rssSources.first?.name, "混合订阅")
+        XCTAssertEqual(result.rssSources.first?.url, "https://mixed-rss.test")
+    }
+
+    func testImportRecognizesRulelessSubscriptionsInRssWrapper() {
+        let json = """
+        {"subscriptions":[{"name":"无规则订阅","url":"https://ruleless-rss.test"}]}
+        """
+        let result = SourceImporter.parse(text: json)
+        XCTAssertTrue(result.sources.isEmpty)
+        XCTAssertEqual(result.rssSources.count, 1)
+        XCTAssertEqual(result.rssSources.first?.name, "无规则订阅")
+    }
+
+    func testAnalyzerSynchronizesJSBaseURL() {
+        let js = JSEngine(host: JSEngine.Host())
+        _ = SourceEngine.makeAnalyzer(
+            content: nil,
+            baseUrl: "https://books.example.com/chapter/1",
+            js: js,
+            bookInfo: [:],
+            chapterInfo: [:]
+        )
+        XCTAssertEqual(js.evaluateString("String(baseUrl)"), "https://books.example.com/chapter/1")
+    }
+
+    func testProtocolRelativeMediaURLResolution() {
+        let raw = "//cdn.example.com/audio/chapter.mp3?token=abc"
+        XCTAssertTrue(SourceEngine.isDirectMediaURL(raw, extensions: "mp3|m4a"))
+        XCTAssertEqual(
+            RuleUtil.absoluteURL(raw, base: "http://books.example.com/chapter/1"),
+            "http://cdn.example.com/audio/chapter.mp3?token=abc"
+        )
     }
 
     func testSourceProbeRecognizesShortContentAsInvalid() {
