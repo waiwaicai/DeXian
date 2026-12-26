@@ -31,6 +31,14 @@ struct AudioReaderView: View {
                 guard let viewModel else { return }
                 Task { await viewModel.goNext() }
             }
+            audio.onRemoteNext = { [weak viewModel] in
+                guard let viewModel else { return }
+                Task { await viewModel.goNext() }
+            }
+            audio.onRemotePrevious = { [weak viewModel] in
+                guard let viewModel else { return }
+                Task { await viewModel.goPrevious() }
+            }
             await prepare(autoPlay: true)
         }
         .onChange(of: viewModel.currentIndex) { _ in
@@ -248,6 +256,12 @@ struct AudioReaderView: View {
         }
         guard !viewModel.chapters.isEmpty else { return }
         await viewModel.loadContent(index: viewModel.currentIndex)
+        audio.updateNowPlaying(
+            title: viewModel.currentChapter?.displayTitle ?? viewModel.book.name,
+            artist: viewModel.book.author,
+            album: viewModel.book.name,
+            artworkURL: viewModel.book.coverUrl
+        )
         guard autoPlay else { return }
         start()
     }

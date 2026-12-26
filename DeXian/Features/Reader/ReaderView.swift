@@ -1001,6 +1001,7 @@ struct ComicPageView: View {
     @State private var failed = false
     /// 重试次数：用于触发重新加载（不再污染 URL）
     @State private var attempt = 0
+    @State private var showZoom = false
 
     var body: some View {
         Group {
@@ -1009,6 +1010,31 @@ struct ComicPageView: View {
                     .resizable()
                     .aspectRatio(contentMode: fitWidth ? .fit : .fill)
                     .frame(maxWidth: .infinity)
+                    .onTapGesture(count: 2) { showZoom = true }
+                    .contextMenu {
+                        Button {
+                            showZoom = true
+                        } label: {
+                            Label("放大查看", systemImage: "arrow.up.left.and.arrow.down.right")
+                        }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        Button {
+                            showZoom = true
+                        } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(.black.opacity(0.45)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("放大查看")
+                        .padding(Theme.Spacing.sm)
+                    }
+                    .fullScreenCover(isPresented: $showZoom) {
+                        ComicZoomViewer(image: image)
+                    }
             } else if failed {
                 VStack(spacing: Theme.Spacing.sm) {
                     Image(systemName: "photo.badge.exclamationmark")

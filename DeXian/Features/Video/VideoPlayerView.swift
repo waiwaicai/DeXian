@@ -26,6 +26,9 @@ struct VideoPlayerView: View {
     /// 手势开始时的基准值：亮度、音量、进度都要从「按下那一刻」算偏移量
     @State private var gestureStart: GestureStart = GestureStart()
     @State private var hideTask: Task<Void, Never>?
+    /// 只允许最新一次起播请求写入播放器，避免换集竞态把旧地址重新载入。
+    @State private var videoRequestID = UUID()
+    @State private var isViewActive = false
 
     /// 手势浮层类型
     private enum HUD: Equatable {
@@ -86,6 +89,7 @@ struct VideoPlayerView: View {
         }
         .animation(.easeInOut(duration: 0.22), value: isFullScreen)
         .task {
+            isViewActive = true
             // 一集播完自动切下一集。
             controller.onFinish = { [weak viewModel] in
                 guard let viewModel else { return }
@@ -94,26 +98,14 @@ struct VideoPlayerView: View {
             if viewModel.chapters.isEmpty {
                 await viewModel.loadTocIfNeeded()
             }
-            if viewModel.videoUrl.isEmpty {
-                await viewModel.loadVideo()
-            } else {
-                // 阅读页可能已经先一步解析出地址，此时不会触发 onChange，需要主动起播。
-                controller.load(url: viewModel.videoUrl)
-            }
-            scheduleHideControls()
+            // 初始进入时可能已有预解析地址；统一走同一入口，避免重复起播。
+            await loadCurrentVideo()
         }
-        // 换集：currentIndex 变化时先停掉正在播放的上一集，再重新解析直链
+        // 换集：goNext/goPrevious 内部已经触发 loadVideo，这里只负责停掉上一集，
+        // 等新直链落定后由 loadCurrentVideo 起播，避免同一集被解析两次。
         .onChange(of: viewModel.currentIndex) { _ in
             controller.stop()
-            Task { await viewModel.loadVideo() }
-        }
-        .onChange(of: viewModel.videoUrl) { url in
-            guard !url.isEmpty else {
-                controller.stop()
-                return
-            }
-            controller.load(url: url)
-            scheduleHideControls()
+            Task { await loadCurrentVideo() }
         }
         // 起播那一刻才真正开始倒计时收控制层：
         // 加载阶段判定会因 isPlaying 仍是 false 而直接跳过，
@@ -123,6 +115,7 @@ struct VideoPlayerView: View {
         }
         // 退出页面务必收回横屏许可，否则书架会跟着转
         .onDisappear {
+            isViewActive = false
             hideTask?.cancel()
             hintTask?.cancel()
             controller.stop()
@@ -198,7 +191,7 @@ struct VideoPlayerView: View {
                 .multilineTextAlignment(.center)
             if !viewModel.isLoadingContent {
                 Button("重试") {
-                    Task { await viewModel.loadVideo() }
+                    Task { await loadCurrentVideo() }
                 }
                 .font(.themeCaption)
                 .foregroundStyle(.white)
@@ -225,7 +218,7 @@ struct VideoPlayerView: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
             Button("重试") {
-                controller.load(url: viewModel.videoUrl)
+                Task { await loadCurrentVideo(force: true) }
             }
             .font(.themeCaption)
             .foregroundStyle(.white)
@@ -551,4 +544,32 @@ struct VideoPlayerView: View {
 
     private var readerTextColor: Color { Color(hex: 0xE8EAEE) }
     private var readerSecondaryColor: Color { Color(hex: 0x9AA3AE) }
+
+    /// 等待当前章节解析结束后再起播，并保证只有最后一次请求生效。
+    private func loadCurrentVideo(force: Bool = false) async {
+        guard isViewActive else { return }
+        let requestID = UUID()
+        videoRequestID = requestID
+        let expectedURL = viewModel.currentChapter?.url
+
+        if force {
+            controller.stop()
+            await viewModel.loadVideo()
+        } else if viewModel.isLoadingContent {
+            // 换集时 loadContent 已经发起解析；这里等它结束，不重复请求书源。
+            while viewModel.isLoadingContent {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                guard !Task.isCancelled, isViewActive, videoRequestID == requestID,
+                      viewModel.currentChapter?.url == expectedURL else { return }
+            }
+        } else if viewModel.videoUrl.isEmpty {
+            await viewModel.loadVideo()
+        }
+
+        guard !Task.isCancelled, isViewActive, videoRequestID == requestID,
+              viewModel.currentChapter?.url == expectedURL,
+              !viewModel.videoUrl.isEmpty else { return }
+        controller.load(url: viewModel.videoUrl)
+        scheduleHideControls()
+    }
 }

@@ -92,6 +92,20 @@ final class AudioPlaybackController: NSObject {
         return min(1.0, max(0, player.currentTime().seconds / item.duration.seconds))
     }
 
+    /// 当前播放秒数；加载中或时间未知时返回 nil。
+    var elapsedSeconds: Double? {
+        guard let player else { return nil }
+        let seconds = player.currentTime().seconds
+        return seconds.isFinite && seconds >= 0 ? seconds : nil
+    }
+
+    /// 音频总时长；直播流或尚未拿到元数据时返回 nil。
+    var durationSeconds: Double? {
+        guard let item = player?.currentItem else { return nil }
+        let seconds = item.duration.seconds
+        return seconds.isFinite && seconds > 0 ? seconds : nil
+    }
+
     // MARK: 内部
 
     private func configureAudioSession() {
