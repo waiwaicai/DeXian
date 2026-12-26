@@ -38,7 +38,9 @@ struct CoverImage: View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .stroke(Theme.ColorToken.separator.opacity(0.7), lineWidth: 0.5)
         )
-        .task(id: url) {
+        .task(id: (url ?? "") + "|" + (sourceKey ?? "")) {
+            image = nil
+            failed = false
             await load()
         }
     }
@@ -173,14 +175,15 @@ final class ImageLoader: @unchecked Sendable {
         url: String,
         maxPixel: CGFloat,
         referer: String,
-        sourceKey: String? = nil
+        sourceKey: String? = nil,
+        force: Bool = false
     ) async -> UIImage? {
         let value = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return nil }
 
-        let key = value + "|" + String(Int(maxPixel))
+        let key = Self.cacheKey(url: value, maxPixel: maxPixel, referer: referer, sourceKey: sourceKey)
         if let cached = ImageCache.shared.image(for: key) { return cached }
-        if ImageCache.shared.isFailed(key) { return nil }
+        if !force, ImageCache.shared.isFailed(key) { return nil }
 
         lock.lock()
         if let existing = running[key] {
@@ -208,6 +211,13 @@ final class ImageLoader: @unchecked Sendable {
             ImageCache.shared.markFailed(key)
         }
         return loaded
+    }
+    /// 缓存键必须带上书源与 Referer：同一图片地址在不同登录态或防盗链站点下
+    /// 可能返回不同内容，失败缓存也不能跨书源互相污染。
+    static func cacheKey(url: String, maxPixel: CGFloat, referer: String = "", sourceKey: String? = nil) -> String {
+        let value = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ref = referer.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value + "|" + String(Int(maxPixel)) + "|" + (sourceKey ?? "") + "|" + ref
     }
 
     /// 受并发闸门保护的一次解码：acquire → fetch → release。

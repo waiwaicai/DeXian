@@ -806,6 +806,87 @@ final class RuleEngineTests: XCTestCase {
         XCTAssertEqual(images, ["https://comic.test/img/real.jpg"])
     }
 
+    func testExtractImagesPrefersLazySourceOverPlaceholder() {
+        let engine = SourceEngine(source: makeSource([
+            "bookSourceName": "漫画懒加载占位图",
+            "bookSourceUrl": "https://comic.test",
+            "bookSourceType": 2
+        ]))
+        let html = """
+        <img src="/static/loading.gif" data-src="/img/real-1.jpg">
+        <img src="/img/placeholder.png" data-original="/img/real-2.jpg">
+        <img src="/img/blank.gif" data-lazy-src="/img/real-3.webp">
+        """
+        let images = engine.extractImages(from: html, baseUrl: "https://comic.test/ch/1")
+        XCTAssertEqual(images, [
+            "https://comic.test/img/real-1.jpg",
+            "https://comic.test/img/real-2.jpg",
+            "https://comic.test/img/real-3.webp"
+        ])
+    }
+
+    func testExtractImagesDoesNotFilterNormalReadDomain() {
+        let engine = SourceEngine(source: makeSource([
+            "bookSourceName": "漫画广告过滤",
+            "bookSourceUrl": "https://comic.test",
+            "bookSourceType": 2
+        ]))
+        let html = """
+        <img src="https://read.com/pages/1.jpg">
+        <img src="https://uploads.test/pages/2.jpg">
+        <img src="https://ad.example.com/banner.jpg">
+        <img src="https://cdn.test/ads/banner.jpg">
+        """
+        let images = engine.extractImages(from: html, baseUrl: "https://comic.test/ch/1")
+        XCTAssertEqual(images, [
+            "https://read.com/pages/1.jpg",
+            "https://uploads.test/pages/2.jpg"
+        ])
+    }
+
+    func testExtractImagesSupportsSrcsetFallback() {
+        let engine = SourceEngine(source: makeSource([
+            "bookSourceName": "漫画 srcset",
+            "bookSourceUrl": "https://comic.test",
+            "bookSourceType": 2
+        ]))
+        let html = "<img srcset=\"/img/page-1.webp 1x, /img/page-1@2x.webp 2x\">"
+        let images = engine.extractImages(from: html, baseUrl: "https://comic.test/ch/1")
+        XCTAssertEqual(images, ["https://comic.test/img/page-1.webp"])
+    }
+
+    func testComicImagesAcceptDirectImageChapterURL() async throws {
+        let engine = SourceEngine(source: makeSource([
+            "bookSourceName": "漫画图片直链",
+            "bookSourceUrl": "https://comic.test",
+            "bookSourceType": 2
+        ]))
+        let images = try await engine.comicImages(chapterUrl: "https://comic.test/ch/1.jpg?token=abc")
+        XCTAssertEqual(images, ["https://comic.test/ch/1.jpg?token=abc"])
+    }
+
+    func testImageCacheKeyIsolatesSourceAndReferer() {
+        let base = ImageLoader.cacheKey(
+            url: "https://img.test/1.jpg", maxPixel: 1200,
+            referer: "https://comic.test/ch/1", sourceKey: "source-a"
+        )
+        let same = ImageLoader.cacheKey(
+            url: "https://img.test/1.jpg", maxPixel: 1200,
+            referer: "https://comic.test/ch/1", sourceKey: "source-a"
+        )
+        let otherSource = ImageLoader.cacheKey(
+            url: "https://img.test/1.jpg", maxPixel: 1200,
+            referer: "https://comic.test/ch/1", sourceKey: "source-b"
+        )
+        let otherReferer = ImageLoader.cacheKey(
+            url: "https://img.test/1.jpg", maxPixel: 1200,
+            referer: "https://comic.test/ch/2", sourceKey: "source-a"
+        )
+        XCTAssertEqual(base, same)
+        XCTAssertNotEqual(base, otherSource)
+        XCTAssertNotEqual(base, otherReferer)
+    }
+
     func testTextAndHTMLPreservesTextAndImages() {
         let analyzer = AnalyzeRule(content: """
         <div id="content"><p>第一段</p><img src="/img/1.jpg"><p>第二段</p></div>

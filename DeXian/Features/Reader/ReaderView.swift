@@ -110,7 +110,7 @@ struct ReaderView: View {
             if viewModel.content.isEmpty, viewModel.images.isEmpty {
                 await viewModel.loadContent(index: viewModel.currentIndex)
             }
-            if !viewModel.isAudio {
+            if !viewModel.isAudio && !viewModel.isVideo {
                 viewModel.preloadNeighbors()
             }
         }
@@ -612,6 +612,8 @@ struct PagedReaderView: View {
 
     @State private var pages: [String] = []
     @State private var pageIndex = 0
+    /// 从下一章回退进入本章：首次排版完成后定位到最后一页。
+    @State private var restoreToLastPage = false
     /// 是否正在分页：分页是异步的，期间不能误报「本章暂无正文」
     @State private var isPaginating = false
     /// 翻页方向：1 前进、-1 后退，用于决定转场方向
@@ -676,7 +678,10 @@ struct PagedReaderView: View {
         .onAppear {
             // 恢复本章页码。lastReadOffset 在翻页模式下复用为页下标；
             // 新章节从第 0 页开始，只有当前章等于持久化进度时才恢复。
-            if viewModel.currentIndex == viewModel.book.lastReadChapterIndex {
+            if viewModel.consumePendingLastPage() {
+                restoreToLastPage = true
+                pageIndex = 0
+            } else if viewModel.currentIndex == viewModel.book.lastReadChapterIndex {
                 pageIndex = max(0, viewModel.book.lastReadOffset)
             }
         }
@@ -865,7 +870,14 @@ struct PagedReaderView: View {
         guard !Task.isCancelled else { return }
         pages = result
         isPaginating = false
-        pageIndex = min(pageIndex, max(0, result.count - 1))
+        if restoreToLastPage {
+            restoreToLastPage = false
+            pageIndex = max(0, result.count - 1)
+            // 记下回退后的真实位置，避免面板重开触发 onAppear 时又按旧偏移回到第 0 页。
+            viewModel.saveReadingOffset(pageIndex)
+        } else {
+            pageIndex = min(pageIndex, max(0, result.count - 1))
+        }
     }
 
     private func turnForward() {
@@ -874,12 +886,15 @@ struct PagedReaderView: View {
         if pageIndex < pages.count - 1 {
             direction = 1
             advance { pageIndex += 1 }
+            viewModel.saveReadingOffset(pageIndex)
         } else {
-            // 最后一页：进入下一章，从第 1 页开始
+            // 已是全书最后一章：停在最后一页，不能把页码重置成 0。
+            guard viewModel.currentIndex < viewModel.chapters.count - 1 else { return }
+            // 最后一页：先把旧章停在最后一页再进入下一章，避免保存成第 0 页。
+            viewModel.saveReadingOffset(max(0, pages.count - 1))
             pageIndex = 0
             Task { await viewModel.goNext() }
         }
-        viewModel.saveReadingOffset(pageIndex)
     }
 
     private func turnBackward() {
@@ -887,10 +902,12 @@ struct PagedReaderView: View {
         if pageIndex > 0 {
             direction = -1
             advance { pageIndex -= 1 }
+            viewModel.saveReadingOffset(pageIndex)
         } else {
-            Task { await viewModel.goPrevious() }
+            // 从本章第一页继续往前翻：回到上一章并直接落在其最后一页。
+            viewModel.saveReadingOffset(0)
+            Task { await viewModel.goPrevious(openingAtLastPage: true) }
         }
-        viewModel.saveReadingOffset(pageIndex)
     }
 
     /// 无动画模式下直接改状态，其余模式包一层动画。
@@ -1006,7 +1023,6 @@ struct ComicPageView: View {
                     Button("重试") {
                         failed = false
                         attempt += 1
-                        Task { await load(force: true) }
                     }
                     .font(.themeCaption)
                 }
@@ -1029,7 +1045,8 @@ struct ComicPageView: View {
         let screen = UIScreen.main
         let scale = screen.scale > 0 ? screen.scale : 2
         let maxPixel = max(screen.bounds.width, screen.bounds.height) * scale
-        if !force, let cached = ImageCache.shared.image(for: url + "|" + String(Int(maxPixel))) {
+        let key = ImageLoader.cacheKey(url: url, maxPixel: maxPixel, referer: referer, sourceKey: sourceKey)
+        if !force, let cached = ImageCache.shared.image(for: key) {
             image = cached
             return
         }
@@ -1037,7 +1054,8 @@ struct ComicPageView: View {
             url: url,
             maxPixel: maxPixel,
             referer: referer,
-            sourceKey: sourceKey
+            sourceKey: sourceKey,
+            force: force
         )
         if let loaded {
             image = loaded
@@ -1323,3 +1341,4 @@ struct ReaderSettingsSheet: View {
         .presentationDetents([.medium, .large])
     }
 }
+

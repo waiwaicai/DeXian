@@ -22,13 +22,14 @@ final class AudioPlaybackController: NSObject {
         teardown()
     }
 
-    /// 播放一首音频
-    func play(urlString: String) {
+    /// 播放一首音频；地址无效时返回 false，避免上层误显示“播放中”。
+    @discardableResult
+    func play(urlString: String) -> Bool {
         teardown()
 
         guard let url = URL(string: urlString), !urlString.isEmpty else {
             onError?("音频地址无效")
-            return
+            return false
         }
 
         configureAudioSession()
@@ -46,6 +47,7 @@ final class AudioPlaybackController: NSObject {
                 self.onLoadingChanged?(false)
             case .failed:
                 self.onLoadingChanged?(false)
+                self.isPlaying = false
                 self.onError?(item.error?.localizedDescription ?? "音频加载失败")
             default:
                 break
@@ -64,6 +66,7 @@ final class AudioPlaybackController: NSObject {
 
         player.play()
         isPlaying = true
+        return true
     }
 
     func pause() {

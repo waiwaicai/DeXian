@@ -48,6 +48,8 @@ final class AudioSessionController: ObservableObject {
             Task { @MainActor in
                 self?.error = message
                 self?.isPlaying = false
+                self?.isPaused = false
+                self?.isLoading = false
             }
         }
 
@@ -63,6 +65,8 @@ final class AudioSessionController: ObservableObject {
             Task { @MainActor in
                 self?.error = message
                 self?.isPlaying = false
+                self?.isPaused = false
+                self?.isLoading = false
             }
         }
         playback.onLoadingChanged = { [weak self] loading in
@@ -74,23 +78,27 @@ final class AudioSessionController: ObservableObject {
 
     /// 朗读一段文字
     func speak(_ text: String, wordsPerMinute: Double) {
+        // 两种模式共用一套会话，切换前必须停掉另一音源，避免 TTS 与 AVPlayer 同时出声。
+        playback.stop()
         mode = .speech
         error = nil
         progress = 0
         isLoading = false
+        isPaused = false
         autoReader.speak(text, wordsPerMinute: wordsPerMinute)
         isPlaying = true
-        isPaused = false
     }
 
     /// 播放一个音频地址
     func play(url: String) {
+        autoReader.stop()
         mode = .player
         error = nil
         progress = 0
-        playback.play(urlString: url)
-        isPlaying = true
         isPaused = false
+        let started = playback.play(urlString: url)
+        isPlaying = started
+        isLoading = started
     }
 
     func pause() {
@@ -117,6 +125,9 @@ final class AudioSessionController: ObservableObject {
         playback.stop()
         isPlaying = false
         isPaused = false
+        isLoading = false
+        progress = 0
+        error = nil
     }
 
     /// 一章结束：只有开启连播才通知界面切下一章

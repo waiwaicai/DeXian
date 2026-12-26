@@ -44,8 +44,11 @@ final class ReaderViewModel: ObservableObject {
     private var contentCacheOrder: [String] = []
     private let contentCacheLimit = 12
     private var loadTask: Task<Void, Never>?
-    /// 视频直链解析进行中标记，防止并发重复请求
-    private var isResolvingVideo = false
+    /// 音频 / 视频解析请求编号：只允许最新一次请求写回结果。
+    private var audioLoadID = UUID()
+    private var videoLoadID = UUID()
+    /// 从下一章第一页回退时，目标章应直接落在最后一页；由分页视图消费一次。
+    private var pendingLastPageChapterIndex: Int?
     private var cacheObserver: AnyCancellable?
 
     init(book: ShelfBook, source: BookSource?, shelf: ShelfStore) {
@@ -397,6 +400,9 @@ final class ReaderViewModel: ObservableObject {
     /// 听书：解析当前章节的音频直链
     func loadAudio() async {
         guard let engine, let chapter = currentChapter else { return }
+        // 每次解析分配请求编号：快速翻章时旧请求即使晚到，也不能覆盖当前章地址。
+        let requestID = UUID()
+        audioLoadID = requestID
         for (key, value) in book.variable { engine.variables[key] = value }
         syncBookContext()
         isLoadingContent = true
@@ -414,6 +420,8 @@ final class ReaderViewModel: ObservableObject {
                 ],
                 chapterTitle: chapter.title
             )
+            guard !Task.isCancelled, audioLoadID == requestID,
+                  currentChapter?.url == chapter.url else { return }
             audioUrl = url
             state = .loaded
             shelf.updateVariables(bookId: book.id, variables: engine.variableSnapshot)
@@ -424,22 +432,21 @@ final class ReaderViewModel: ObservableObject {
                 offset: 0
             )
         } catch {
+            guard !Task.isCancelled, audioLoadID == requestID,
+                  currentChapter?.url == chapter.url else { return }
             audioUrl = ""
             state = .failed(SourceError.describe(error))
         }
-        isLoadingContent = false
+        if audioLoadID == requestID, currentChapter?.url == chapter.url {
+            isLoadingContent = false
+        }
     }
-
     /// 影视 / 短剧：解析当前章节的视频直链
     func loadVideo() async {
-        // 去重：进入播放页时，阅读页的 .task 与播放器自己的 .task
-        // 会同时触发一次解析；引擎缓存要等首轮结束才写得上，
-        // 并发两轮就是同一个页面被请求两次。
-        guard !isResolvingVideo else { return }
-        isResolvingVideo = true
-        defer { isResolvingVideo = false }
-
         guard let engine, let chapter = currentChapter else { return }
+        // 不再用「解析中直接 return」丢弃新章节请求；改为编号校验，保证后发先至。
+        let requestID = UUID()
+        videoLoadID = requestID
         for (key, value) in book.variable { engine.variables[key] = value }
         syncBookContext()
         isLoadingContent = true
@@ -457,6 +464,8 @@ final class ReaderViewModel: ObservableObject {
                 ],
                 chapterTitle: chapter.title
             )
+            guard !Task.isCancelled, videoLoadID == requestID,
+                  currentChapter?.url == chapter.url else { return }
             videoUrl = url
             state = .loaded
             shelf.updateVariables(bookId: book.id, variables: engine.variableSnapshot)
@@ -467,12 +476,15 @@ final class ReaderViewModel: ObservableObject {
                 offset: 0
             )
         } catch {
+            guard !Task.isCancelled, videoLoadID == requestID,
+                  currentChapter?.url == chapter.url else { return }
             videoUrl = ""
             state = .failed(SourceError.describe(error))
         }
-        isLoadingContent = false
+        if videoLoadID == requestID, currentChapter?.url == chapter.url {
+            isLoadingContent = false
+        }
     }
-
     // MARK: 内存缓存
 
     /// 写入正文缓存并做条数淘汰（避免长读时内存无限增长）
@@ -571,18 +583,25 @@ final class ReaderViewModel: ObservableObject {
 
     func goNext() async {
         guard currentIndex < chapters.count - 1 else { return }
+        pendingLastPageChapterIndex = nil
         await loadContent(index: currentIndex + 1)
     }
-
-    func goPrevious() async {
+    func goPrevious(openingAtLastPage: Bool = false) async {
         guard currentIndex > 0 else { return }
-        await loadContent(index: currentIndex - 1)
+        let target = currentIndex - 1
+        pendingLastPageChapterIndex = openingAtLastPage ? target : nil
+        await loadContent(index: target)
     }
-
     func seek(to index: Int) async {
+        pendingLastPageChapterIndex = nil
         await loadContent(index: index)
     }
-
+    /// 分页视图在新章节首次排版完成后调用：回退进入上一章时应落到最后一页。
+    func consumePendingLastPage() -> Bool {
+        guard pendingLastPageChapterIndex == currentIndex else { return false }
+        pendingLastPageChapterIndex = nil
+        return true
+    }
     /// 保存章节内页码 / 滚动位置。
     ///
     /// 旧逻辑只在联网抓到正文后把 offset 清零，缓存章节和翻页位置都不会落盘，
@@ -602,4 +621,5 @@ final class ReaderViewModel: ObservableObject {
         )
     }
 }
+
 

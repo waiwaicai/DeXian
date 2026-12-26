@@ -34,7 +34,8 @@ struct AudioReaderView: View {
             await prepare(autoPlay: true)
         }
         .onChange(of: viewModel.currentIndex) { _ in
-            Task { await prepare(autoPlay: settings.autoReadContinuous) }
+            // 手动切换章节或连播自动翻章都应播放新章；连播开关只控制播完后是否自动翻章。
+            Task { await prepare(autoPlay: true) }
         }
         .onChange(of: settings.autoReadContinuous) { value in
             audio.continuousEnabled = value
@@ -216,7 +217,7 @@ struct AudioReaderView: View {
     }
 
     private var hint: String {
-        if audio.mode == .player { return "音频来自当前书源，加载失败时会自动重试" }
+        if audio.mode == .player { return "音频来自当前书源，加载失败时可点播放键重试" }
         return "使用系统语音朗读，无需联网即可播放"
     }
 
@@ -240,6 +241,8 @@ struct AudioReaderView: View {
 
     /// 准备当前章节：音频源解析直链，文本源加载正文
     private func prepare(autoPlay: Bool) async {
+        // 换章先停旧音源：旧实现只加载新章但不停止，界面已显示下一章却仍在放上一章。
+        audio.stop()
         if viewModel.chapters.isEmpty {
             await viewModel.loadTocIfNeeded()
         }

@@ -86,20 +86,32 @@ struct VideoPlayerView: View {
         }
         .animation(.easeInOut(duration: 0.22), value: isFullScreen)
         .task {
+            // 一集播完自动切下一集。
+            controller.onFinish = { [weak viewModel] in
+                guard let viewModel else { return }
+                Task { await viewModel.goNext() }
+            }
             if viewModel.chapters.isEmpty {
                 await viewModel.loadTocIfNeeded()
             }
             if viewModel.videoUrl.isEmpty {
                 await viewModel.loadVideo()
+            } else {
+                // 阅读页可能已经先一步解析出地址，此时不会触发 onChange，需要主动起播。
+                controller.load(url: viewModel.videoUrl)
             }
             scheduleHideControls()
         }
-        // 换集：currentIndex 变化时重新解析直链
+        // 换集：currentIndex 变化时先停掉正在播放的上一集，再重新解析直链
         .onChange(of: viewModel.currentIndex) { _ in
+            controller.stop()
             Task { await viewModel.loadVideo() }
         }
         .onChange(of: viewModel.videoUrl) { url in
-            guard !url.isEmpty else { return }
+            guard !url.isEmpty else {
+                controller.stop()
+                return
+            }
             controller.load(url: url)
             scheduleHideControls()
         }
@@ -149,6 +161,9 @@ struct VideoPlayerView: View {
             } else if !controller.hasItem {
                 unavailablePlaceholder
             }
+            if let error = controller.error, controller.hasItem, !controller.isBuffering {
+                playbackErrorView(error)
+            }
 
             if let hud { hudView(hud) }
 
@@ -196,6 +211,31 @@ struct VideoPlayerView: View {
         .padding(Theme.Spacing.lg)
     }
 
+    private func playbackErrorView(_ message: String) -> some View {
+        VStack(spacing: Theme.Spacing.sm) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 32, weight: .light))
+                .foregroundStyle(.white.opacity(0.85))
+            Text("视频播放失败")
+                .font(.themeCallout)
+                .foregroundStyle(.white)
+            Text(message)
+                .font(.themeCaption)
+                .foregroundStyle(.white.opacity(0.75))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+            Button("重试") {
+                controller.load(url: viewModel.videoUrl)
+            }
+            .font(.themeCaption)
+            .foregroundStyle(.white)
+            .padding(.horizontal, Theme.Spacing.md)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(.white.opacity(0.18)))
+            .buttonStyle(.plain)
+        }
+        .padding(Theme.Spacing.lg)
+    }
     // MARK: 手势
 
     /// 播放区手势。

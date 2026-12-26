@@ -2256,6 +2256,8 @@ final class SourceEngine {
     /// 谁先匹配到取决于调用方传的扩展名集合。
 
     private static let videoExtensions = "mp4|m3u8|flv|mkv|avi|mov|wmv|webm|ts|rmvb|m4v"
+    /// 漫画章节地址本身直接是图片时，无需再把它当网页下载解析。
+    private static let imageExtensions = "jpg|jpeg|png|webp|gif|bmp|avif"
 
 
 
@@ -2296,139 +2298,51 @@ final class SourceEngine {
 
 
     func comicImages(chapterUrl: String, bookInfo: [String: String] = [:], chapterInfo: [String: String] = [:]) async throws -> [String] {
-
-
-
         let js = makeJSEngine(content: nil, bookInfo: bookInfo, chapterInfo: chapterInfo, title: "")
-
-
-
         let analyzer = makeAnalyzer(content: nil, baseUrl: chapterUrl, js: js)
-
-
-
         let target = analyzer.interpolate(chapterUrl)
-
-
-
         let parsed = HTTPClient.parseURLRule(target)
-
-
-
-
-
-
-
-        let content = try await fetchContent(urlString: parsed.url, options: parsed.options, page: 1, keyword: "", js: js)
-
-
-
-        js.host.baseUrl = parsed.url
-
-
-
-        let contentAnalyzer = makeAnalyzer(content: content, baseUrl: parsed.url, js: js)
-
-
-
-        let firstValue = contentAnalyzer.textAndHTML(source.contentRule.content)
-
-        let value = firstValue.html
-
-        let text = firstValue.text
-
-        let firstPage = !value.isEmpty ? value : (!text.isEmpty ? text : content)
-
-
-
-        var images = extractImages(from: firstPage, baseUrl: parsed.url)
-
-        var currentPageURL = parsed.url
-
-        var visitedPageURLs: Set<String> = [parsed.url]
-
-
-
-
-
-
-
-        // 翻页
-
-
-
-        var nextURLString = contentAnalyzer.firstString(source.contentRule.nextContentUrl)
-
-        var pageCount = 0
-
-
-
-        while !nextURLString.isEmpty, pageCount < 10 {
-
-
-
-            pageCount += 1
-
-
-
-            let nextURL = RuleUtil.absoluteURL(analyzer.interpolate(nextURLString), base: currentPageURL)
-
-            guard !nextURL.isEmpty, visitedPageURLs.insert(nextURL).inserted else { break }
-
-
-
-            guard let nextContent = try? await fetchContent(urlString: nextURL, options: HTTPRequestOptions(), page: pageCount + 1, keyword: "", js: js) else { break }
-
-
-
-            js.host.baseUrl = nextURL
-
-            let nextAnalyzer = makeAnalyzer(content: nextContent, baseUrl: nextURL, js: js)
-
-
-
-            let nextValue = nextAnalyzer.textAndHTML(source.contentRule.content)
-
-            let nextHTML = nextValue.html
-
-            let nextText = nextValue.text
-
-            let nextPage = !nextHTML.isEmpty ? nextHTML : (!nextText.isEmpty ? nextText : nextContent)
-
-            currentPageURL = nextURL
-
-
-
-            images.append(contentsOf: extractImages(from: nextPage, baseUrl: nextURL))
-
-
-
-            let following = nextAnalyzer.firstString(source.contentRule.nextContentUrl)
-
-            if following == nextURLString { break }
-
-
-
-            nextURLString = following
-
-
-
+        // 章节地址本身直接就是图片：原样返回，不再把它当 HTML 下载。
+        if Self.isDirectMediaURL(parsed.url, extensions: Self.imageExtensions) {
+            return [RuleUtil.absoluteURL(parsed.url, base: chapterUrl.nilIfBlank ?? source.url)]
         }
-
-
-
+        let content = try await fetchContent(urlString: parsed.url, options: parsed.options, page: 1, keyword: "", js: js)
+        js.host.baseUrl = parsed.url
+        let contentAnalyzer = makeAnalyzer(content: content, baseUrl: parsed.url, js: js)
+        let firstValue = contentAnalyzer.textAndHTML(source.contentRule.content)
+        let value = firstValue.html
+        let text = firstValue.text
+        let firstPage = !value.isEmpty ? value : (!text.isEmpty ? text : content)
+        var images = extractImages(from: firstPage, baseUrl: parsed.url)
+        var currentPageURL = parsed.url
+        var visitedPageURLs: Set<String> = [parsed.url]
+        // 翻页
+        var nextURLString = contentAnalyzer.firstString(source.contentRule.nextContentUrl)
+        var pageCount = 0
+        while !nextURLString.isEmpty, pageCount < 10 {
+            pageCount += 1
+            let nextURL = RuleUtil.absoluteURL(analyzer.interpolate(nextURLString), base: currentPageURL)
+            guard !nextURL.isEmpty, visitedPageURLs.insert(nextURL).inserted else { break }
+            // 翻页请求沿用首页的自定义请求头等选项，但分页链接一律按 GET 取页，
+            // 不能把首页可能存在的 POST body 原样带到下一页。
+            var pageOptions = parsed.options
+            pageOptions.method = "GET"
+            pageOptions.body = nil
+            guard let nextContent = try? await fetchContent(urlString: nextURL, options: pageOptions, page: pageCount + 1, keyword: "", js: js) else { break }
+            js.host.baseUrl = nextURL
+            let nextAnalyzer = makeAnalyzer(content: nextContent, baseUrl: nextURL, js: js)
+            let nextValue = nextAnalyzer.textAndHTML(source.contentRule.content)
+            let nextHTML = nextValue.html
+            let nextText = nextValue.text
+            let nextPage = !nextHTML.isEmpty ? nextHTML : (!nextText.isEmpty ? nextText : nextContent)
+            currentPageURL = nextURL
+            images.append(contentsOf: extractImages(from: nextPage, baseUrl: nextURL))
+            let following = nextAnalyzer.firstString(source.contentRule.nextContentUrl)
+            if following == nextURLString { break }
+            nextURLString = following
+        }
         return dedupeImages(images)
-
-
-
     }
-
-
-
-
-
-
-
     // MARK: 请求
 
 
@@ -4272,163 +4186,91 @@ final class SourceEngine {
 
 
     func extractImages(from value: String, baseUrl: String) -> [String] {
-
-
-
         var results: [String] = []
-
-
-
-
-
-
-
-        // 先按 HTML 解析取 img 标签的常见属性
-
-
-
+        // 先按 HTML 解析取 img 标签的常见属性。
+        // 很多图站的 src 是 loading.gif / placeholder.png，真实地址在 data-src 等属性里：
+        // 必须跳过占位属性继续找，否则真实图片会被后面的占位图过滤一并丢掉。
         if value.range(of: "<img", options: .caseInsensitive) != nil {
-
-
-
             let document = HTMLParser.parse(value)
-
-
-
             let nodes = CSSSelector.select("img", in: document)
-
-
-
+            let attributes = [
+                "src", "data-src", "data-original", "data-original-src", "data-echo",
+                "data-url", "data-lazy-src", "data-lazy", "data-cfsrc", "data-actualsrc"
+            ]
             for node in nodes {
-
-
-
-                for attribute in ["src", "data-src", "data-original", "data-echo", "data-url", "data-lazy-src", "data-cfsrc"] {
-
-
-
-                    if let raw = node.attribute(attribute)?.trimmed, !raw.isEmpty,
-
-                       !raw.hasPrefix("data:image/gif"), !raw.hasPrefix("data:image/svg") {
-
-
-
-                        results.append(RuleUtil.absoluteURL(raw, base: baseUrl))
-
-
-
-                        break
-
-
-
-                    }
-
-
-
+                var picked = false
+                for attribute in attributes {
+                    guard let raw = node.attribute(attribute)?.trimmed, !raw.isEmpty,
+                          !Self.isPlaceholderImage(raw) else { continue }
+                    let absolute = RuleUtil.absoluteURL(raw, base: baseUrl)
+                    guard !absolute.isEmpty, !Self.isPlaceholderImage(absolute) else { continue }
+                    results.append(absolute)
+                    picked = true
+                    break
                 }
-
-
-
+                if !picked {
+                    let srcset = node.attribute("srcset") ?? node.attribute("data-srcset") ?? ""
+                    if let raw = Self.firstSrcsetURL(srcset), !Self.isPlaceholderImage(raw) {
+                        let absolute = RuleUtil.absoluteURL(raw, base: baseUrl)
+                        if !absolute.isEmpty, !Self.isPlaceholderImage(absolute) {
+                            results.append(absolute)
+                        }
+                    }
+                }
             }
-
-
-
         }
-
-
-
-
-
-
-
         // JS 规则常返回 [{link:"..."}] 这类对象数组（包子漫画等）
-
-
-
-        if results.isEmpty, value.contains("{") {
-
-
-
+        if results.isEmpty, value.contains("{") || value.contains("[") {
             for raw in RuleUtil.imageLinksFromJSON(value) {
-
-
-
-                results.append(RuleUtil.absoluteURL(raw, base: baseUrl))
-
-
-
+                let absolute = RuleUtil.absoluteURL(raw, base: baseUrl)
+                if !absolute.isEmpty, !Self.isPlaceholderImage(absolute) {
+                    results.append(absolute)
+                }
             }
-
-
-
         }
-
-
-
-
-
-
-
         // 再兜底扫描裸链接
-
-
-
         if results.isEmpty {
-
-
-
             let candidates = RuleUtil.regexMatch(value, pattern: "(?:https?:)?//[^\\s\"'<>,]+?\\.(?:jpg|jpeg|png|webp|gif|bmp|avif)")
-
-
-
-            results = candidates.map { RuleUtil.absoluteURL($0, base: baseUrl) }
-
-
-
+            results = candidates
+                .map { RuleUtil.absoluteURL($0, base: baseUrl) }
+                .filter { !$0.isEmpty && !Self.isPlaceholderImage($0) }
         }
-
-
-
-
-
-
-
-        // 过滤掉明显的占位图 / 广告位
-
-
-
-        return results.filter { url in
-
-
-
-            let lowered = url.lowercased()
-
-
-
-            if lowered.contains("loading") || lowered.contains("blank.gif") { return false }
-
-
-
-            if lowered.contains("ad.") || lowered.contains("/ads/") { return false }
-
-
-
-            return true
-
-
-
-        }
-
-
-
+        // 过滤掉明显的占位图 / 广告位：按域名标签和路径段判断，
+        // 不能直接 contains("ad.")，否则 read.com 之类的正常域名会被误杀。
+        return results.filter { !Self.isPlaceholderImage($0) && !Self.isAdImage($0) }
     }
-
-
-
-
-
-
-
+    private static func isPlaceholderImage(_ raw: String) -> Bool {
+        let lowered = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lowered.isEmpty else { return true }
+        if lowered.hasPrefix("data:") {
+            if lowered.hasPrefix("data:image/gif") || lowered.hasPrefix("data:image/svg") { return true }
+            // 短 data URI 基本是占位像素图，长 data URI 才可能是真实内嵌图片。
+            return lowered.count < 512
+        }
+        if lowered == "about:blank" || lowered.hasPrefix("javascript:") { return true }
+        let patterns = [
+            "blank.gif", "spacer.gif", "loading.gif", "loading.png", "loading.jpg",
+            "placeholder", "pixel.gif", "transparent.gif", "lazy.gif", "default.gif",
+            "grey.gif", "gray.gif", "/loading."
+        ]
+        return patterns.contains { lowered.contains($0) }
+    }
+    private static func firstSrcsetURL(_ srcset: String) -> String? {
+        for candidate in srcset.split(separator: ",") {
+            let url = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" })
+                .first
+            if let url, !url.isEmpty { return String(url) }
+        }
+        return nil
+    }
+    private static func isAdImage(_ url: String) -> Bool {
+        guard let components = URLComponents(string: url) else { return false }
+        let labels = (components.host ?? "").lowercased().split(separator: ".")
+        if labels.contains(where: { $0 == "ad" || $0 == "ads" }) { return true }
+        let segments = components.path.lowercased().split(separator: "/")
+        return segments.contains(where: { $0 == "ads" })
+    }
     private func dedupeImages(_ images: [String]) -> [String] {
 
 

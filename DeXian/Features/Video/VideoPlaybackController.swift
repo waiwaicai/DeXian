@@ -20,6 +20,10 @@ final class VideoPlaybackController: ObservableObject {
     @Published private(set) var brightness: Double = Double(UIScreen.main.brightness)
     /// 媒体音量（0...1）
     @Published private(set) var volume: Double = 0
+    /// 播放失败原因；nil 表示正常。
+    @Published private(set) var error: String?
+    /// 一集播放结束（界面据此切下一集）。
+    var onFinish: (() -> Void)?
 
     let player = AVPlayer()
 
@@ -89,6 +93,7 @@ final class VideoPlaybackController: ObservableObject {
         currentSeconds = 0
         duration = 0
         isBuffering = true
+        error = nil
 
         statusObservation = item.observe(\AVPlayerItem.status, options: [.new]) { [weak self] item, _ in
             // KVO 回调不保证在主线程，且这里要改 @Published，
@@ -97,37 +102,47 @@ final class VideoPlaybackController: ObservableObject {
             let failed = item.status == .failed
             guard ready || failed else { return }
             let seconds = item.duration.seconds
+            let message: String? = failed ? (item.error?.localizedDescription ?? "视频加载失败") : nil
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.isBuffering = false
                 if ready {
                     if seconds.isFinite, seconds > 0 { self.duration = seconds }
                     self.play()
+                } else if failed {
+                    self.error = message
+                    self.isPlaying = false
                 }
             }
         }
-
         // 播完自动下一集
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
         ) { [weak self] _ in
-            DispatchQueue.main.async { self?.isPlaying = false }
+            DispatchQueue.main.async {
+                self?.isPlaying = false
+                self?.onFinish?()
+            }
         }
     }
-
     func play() { player.play(); isPlaying = true }
     func pause() { player.pause(); isPlaying = false }
 
     func stop() {
         player.pause()
         player.replaceCurrentItem(with: nil)
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
+        statusObservation?.invalidate()
+        statusObservation = nil
         isPlaying = false
+        isBuffering = false
+        error = nil
         currentSeconds = 0
         duration = 0
     }
-
     /// 跳转到指定秒数。拖动进度条与横滑快进都走这里。
     func seek(to seconds: Double) {
         guard duration > 0 else { return }
