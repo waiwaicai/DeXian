@@ -31,7 +31,7 @@ struct ContentPurifier {
     init(sourceRule: String?, userRulesJSON: String? = nil) {
         self.sourceRule = sourceRule?.nilIfBlank
         guard let data = userRulesJSON?.data(using: .utf8),
-              let value = try? JSONSerialization.jsonObject(with: data) else {
+              let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
             userRules = []
             return
         }
