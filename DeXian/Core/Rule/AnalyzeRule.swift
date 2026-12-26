@@ -389,7 +389,51 @@ final class AnalyzeRule {
 
 
     func textAndHTML(_ rule: String?) -> (text: String, html: String) {
-        (string(rule), htmlString(rule))
+        guard let rule, !rule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return ("", "")
+        }
+        var textResult: String?
+        var htmlResult: String?
+        for branch in RuleSyntax.splitTopLevel(rule, separator: "||", protectJavaScript: true) {
+            let value = evaluateRule(branch, elements: false)
+            if textResult == nil {
+                let strings = (paragraphs ? value.paragraphStrings : value.strings)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                var expanded = strings
+                if !paragraphs, strings.count == 1, strings[0].contains("\n") {
+                    expanded = strings[0].components(separatedBy: "\n")
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                }
+                if !expanded.isEmpty {
+                    textResult = expanded.joined(separator: "\n")
+                }
+            }
+            if htmlResult == nil {
+                switch value {
+                case .nodes(let nodes):
+                    let html = nodes.map { $0.outerHTML }.joined(separator: "\n")
+                    if !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        htmlResult = html
+                    }
+                case .strings(let values):
+                    let merged = values.joined(separator: "\n")
+                    if !merged.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        htmlResult = merged
+                    }
+                case .raw(let any):
+                    if let node = any as? HTMLNode {
+                        htmlResult = node.outerHTML
+                    } else if let text = RuleUtil.asString(any),
+                              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        htmlResult = text
+                    }
+                }
+            }
+            if textResult != nil && htmlResult != nil { break }
+        }
+        return (textResult ?? "", htmlResult ?? "")
     }
 
     /// 列表规则（书籍列表 / 目录列表）：返回条目（HTMLNode 或 JSON 对象）。
@@ -486,6 +530,14 @@ final class AnalyzeRule {
         guard pieces.count > 1 else {
             var segments = RuleSyntax.splitChain(text)
             guard !segments.isEmpty else { return .strings([]) }
+            // 裸 text / ownText / textNodes 与 Legado 一样直接作用于当前节点，
+            // 而不是被当作 HTML 标签选择器。许多书源的 chapterName 就写 "text"。
+            if segments.count == 1 {
+                let bare = segments[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if ["text", "owntext", "textnodes"].contains(bare) {
+                    return applyToCurrentContext(segments[0], elements: elements)
+                }
+            }
             // 规则以链式 `@` 开头（例：`@href` / `@text` / `@a@href`）时，
             // 开头会产生一个空段。对齐 Legado 的 AnalyzeRule.trim()：那里
             // 把开头的 `@` 吞掉，规则落在当前节点上。

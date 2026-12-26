@@ -135,7 +135,7 @@ final class HTMLNode {
             for (key, value) in attributes {
                 buffer += " \(key)=\"\(value.replacingOccurrences(of: "\"", with: "&quot;"))\""
             }
-            if HTMLNode.voidTags.contains(name) { return buffer + "/>" }
+            if HTMLNode.voidTags.contains(name) { return buffer + ">" }
             buffer += ">"
             for child in children { buffer += child.outerHTML }
             buffer += "</\(name)>"

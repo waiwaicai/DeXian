@@ -143,7 +143,7 @@ final class SourceCompatibilityTests: XCTestCase {
     func testImportAcceptsSingleQuotedJSONAndEscapes() {
         let json = """
         {'bookSourceName':'It\\'s "引号"','bookSourceUrl':'https://quotes.test?a=1&b=2',
-          'ruleContent':{'content':'line\nnext',},}
+          'ruleContent':{'content':'line\\nnext',},}
         """
         let result = SourceImporter.parse(text: json)
         XCTAssertEqual(result.sources.count, 1)
