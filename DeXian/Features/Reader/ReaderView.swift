@@ -107,7 +107,10 @@ struct ReaderView: View {
             // loadTocIfNeeded() 会走单章兜底，此时目录仍为空、
             // 但正文/图片其实已经取回来了。旧条件会把这种情况挡在门外，
             // 表现就是封面一直转圈、内容永远出不来。
-            if viewModel.content.isEmpty, viewModel.images.isEmpty {
+            // 听书 / 视频由各自的播放器界面负责解析直链，父视图不再抢先请求，
+            // 否则首次进入和换章时会把同一集解析两遍。
+            if !viewModel.isAudio, !viewModel.isVideo,
+               viewModel.content.isEmpty, viewModel.images.isEmpty {
                 await viewModel.loadContent(index: viewModel.currentIndex)
             }
             if !viewModel.isAudio && !viewModel.isVideo {

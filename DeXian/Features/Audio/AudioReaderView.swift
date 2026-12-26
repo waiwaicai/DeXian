@@ -7,6 +7,7 @@ struct AudioReaderView: View {
 
     @StateObject private var audio = AudioSessionController()
     @State private var timer: Timer?
+    @State private var prepareID = UUID()
 
     var body: some View {
         GeometryReader { geometry in
@@ -249,13 +250,28 @@ struct AudioReaderView: View {
 
     /// 准备当前章节：音频源解析直链，文本源加载正文
     private func prepare(autoPlay: Bool) async {
+        let requestID = UUID()
+        prepareID = requestID
+        let expectedURL = viewModel.currentChapter?.url
         // 换章先停旧音源：旧实现只加载新章但不停止，界面已显示下一章却仍在放上一章。
         audio.stop()
         if viewModel.chapters.isEmpty {
             await viewModel.loadTocIfNeeded()
         }
         guard !viewModel.chapters.isEmpty else { return }
-        await viewModel.loadContent(index: viewModel.currentIndex)
+        if viewModel.isLoadingContent {
+            // goNext/goPrevious 已经触发 loadAudio，这里等当前解析完成即可，
+            // 不再重复请求一次书源，也避免后发请求把前一次结果顶掉。
+            while viewModel.isLoadingContent {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                guard !Task.isCancelled, prepareID == requestID,
+                      viewModel.currentChapter?.url == expectedURL else { return }
+            }
+        } else if viewModel.audioUrl.isEmpty {
+            await viewModel.loadContent(index: viewModel.currentIndex)
+        }
+        guard !Task.isCancelled, prepareID == requestID,
+              viewModel.currentChapter?.url == expectedURL else { return }
         audio.updateNowPlaying(
             title: viewModel.currentChapter?.displayTitle ?? viewModel.book.name,
             artist: viewModel.book.author,
