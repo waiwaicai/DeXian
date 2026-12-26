@@ -38,6 +38,8 @@ final class SourceEngine {
 
 
     let source: BookSource
+    /// 设置页配置的用户净化规则（JSON）；阅读与整本缓存时注入，作用于正文清洗。
+    var purifierRulesJSON: String?
 
     /// 书籍级共享变量（对应 book.variable，用于存 bookId 之类）
 
@@ -4165,7 +4167,7 @@ final class SourceEngine {
 
         // 统一段落并应用内置 / 用户净化规则
 
-        let purifier = ContentPurifier(sourceRule: nil, userRulesJSON: nil)
+        let purifier = ContentPurifier(sourceRule: nil, userRulesJSON: purifierRulesJSON)
 
         return purifier
 

@@ -76,15 +76,13 @@ final class SourceCompatibilityTests: XCTestCase {
     }
 
     func testCleanContentAppliesUserPurifierRules() {
-        let previousRules = PurifierRulesStore.json
-        PurifierRulesStore.update("[{\"pattern\":\"用户广告\"}]")
-        defer { PurifierRulesStore.update(previousRules) }
         let source = SourceImporter.makeSource([
             "bookSourceName": "用户规则源",
             "bookSourceUrl": "https://user-rules.test",
             "ruleContent": ["content": "body"]
         ])!
         let engine = SourceEngine(source: source)
+        engine.purifierRulesJSON = "[{\"pattern\":\"用户广告\"}]"
         XCTAssertEqual(engine.cleanContent("正文。用户广告结束。"), "正文。结束。")
     }
 
@@ -114,7 +112,7 @@ final class SourceCompatibilityTests: XCTestCase {
         """
         let result = SourceImporter.parse(text: "\u{FEFF}" + json)
         XCTAssertEqual(result.sources.count, 1)
-        XCTAssertEqual(result.sources.first?.bookSourceName, "BOM 源")
+        XCTAssertEqual(result.sources.first?.name, "BOM 源")
     }
 
     func testImportUnwrapsNestedSourceContainers() {
@@ -125,7 +123,7 @@ final class SourceCompatibilityTests: XCTestCase {
         """
         let result = SourceImporter.parse(text: json)
         XCTAssertEqual(result.sources.count, 1)
-        XCTAssertEqual(result.sources.first?.bookSourceUrl, "https://nested.test")
+        XCTAssertEqual(result.sources.first?.url, "https://nested.test")
     }
 
     func testImportDecodesURLSafeBase64WithoutPadding() {
@@ -139,7 +137,7 @@ final class SourceCompatibilityTests: XCTestCase {
         encoded.insert("\n", at: encoded.index(encoded.startIndex, offsetBy: 12))
         let result = SourceImporter.parse(text: encoded)
         XCTAssertEqual(result.sources.count, 1)
-        XCTAssertEqual(result.sources.first?.bookSourceName, "Base64 源")
+        XCTAssertEqual(result.sources.first?.name, "Base64 源")
     }
 
     func testImportAcceptsSingleQuotedJSONAndEscapes() {
@@ -149,8 +147,8 @@ final class SourceCompatibilityTests: XCTestCase {
         """
         let result = SourceImporter.parse(text: json)
         XCTAssertEqual(result.sources.count, 1)
-        XCTAssertEqual(result.sources.first?.bookSourceName, "It's \"引号\"")
-        XCTAssertEqual(result.sources.first?.ruleContent.content, "line\nnext")
+        XCTAssertEqual(result.sources.first?.name, "It's \"引号\"")
+        XCTAssertEqual(result.sources.first?.contentRule.content, "line\nnext")
     }
 
     func testImportRecursivelyExtractsNestedArraysAndStrings() {
@@ -161,7 +159,7 @@ final class SourceCompatibilityTests: XCTestCase {
         let result = SourceImporter.parse(text: json)
         XCTAssertEqual(result.sources.count, 2)
         XCTAssertEqual(result.skipped, 0)
-        XCTAssertEqual(Set(result.sources.map(\.bookSourceName)), ["数组包装源", "字符串源"])
+        XCTAssertEqual(Set(result.sources.map(\.name)), ["数组包装源", "字符串源"])
     }
 
     func testImportPreservesMixedBookAndRssSourceWrappers() {

@@ -55,6 +55,7 @@ final class ReaderViewModel: ObservableObject {
         self.book = book
         self.shelf = shelf
         engine = source.map { SourceEngine(source: $0, variables: book.variable) }
+        engine?.purifierRulesJSON = SettingsStore.shared?.purifierRulesJSON
         engine?.bookContext = SourceEngine.BookContext(
             url: book.bookUrl,
             type: book.type.rawValue,
@@ -567,7 +568,8 @@ final class ReaderViewModel: ObservableObject {
             chapters: chapters,
             source: engine.source,
             variables: engine.variableSnapshot,
-            bookInfo: bookInfoMap
+            bookInfo: bookInfoMap,
+            purifierRulesJSON: SettingsStore.shared?.purifierRulesJSON
         )
     }
 
@@ -621,5 +623,6 @@ final class ReaderViewModel: ObservableObject {
         )
     }
 }
+
 
 

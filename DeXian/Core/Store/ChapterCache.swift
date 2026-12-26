@@ -167,7 +167,8 @@ final class ChapterCache: ObservableObject {
         chapters: [BookChapter],
         source: BookSource?,
         variables: [String: String],
-        bookInfo: [String: String]
+        bookInfo: [String: String],
+        purifierRulesJSON: String? = nil
     ) {
         guard let source, !chapters.isEmpty else { return }
         downloadTask?.cancel()
@@ -184,6 +185,7 @@ final class ChapterCache: ObservableObject {
         let bookUrl = book.bookUrl
         downloadTask = Task.detached(priority: .utility) { [weak self] in
             let engine = SourceEngine(source: source, variables: variables)
+            engine.purifierRulesJSON = purifierRulesJSON
             for chapter in pending {
                 if Task.isCancelled { break }
                 let chapterInfo: [String: String] = [

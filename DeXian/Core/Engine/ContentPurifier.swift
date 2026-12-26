@@ -44,6 +44,12 @@ struct ContentPurifier {
                 let pattern = NSRegularExpression.escapedPattern(for: raw)
                 return Rule(name: nil, pattern: pattern, find: nil, replacement: nil, replace: nil, enabled: true)
             }
+        } else if let single = value as? String {
+            // 设置页允许直接填写一条正则字符串（如 "广告[0-9]+"），不能当作普通文本转义。
+            let pattern = single.trimmingCharacters(in: .whitespacesAndNewlines)
+            userRules = pattern.isEmpty ? [] : [Rule(
+                name: nil, pattern: pattern, find: nil, replacement: nil, replace: nil, enabled: true
+            )]
         } else {
             userRules = []
         }
@@ -95,7 +101,7 @@ struct ContentPurifier {
         [
             ("推广链接", "(?i)\\[?(?:广告|推荐|合作|赞助|招商|首发|独家授权)(?:[:：])?\\s*(?:https?://|www\\.)\\S+", ""),
             ("站内提示", "本章未完，请点击下一页继续阅读|请记住本站域名|手机版阅读网址|加入书签，方便阅读|最快更新，无弹窗阅读|请收藏本站|最新章节请访问|本站最新网址|为了方便下次阅读|如果您觉得不错|点击下一页继续阅读", ""),
-            ("推广行", "(?m)^\\s*(?:[\\u4e00-\\u9fa5A-Za-z0-9]{0,18}(?:广告|推广|推荐|赞助|招商|首发|独家授权)[\\u4e00-\\u9fa5A-Za-z0-9]{0,18}|(?!(?:www\\.)?example\\.com(?:\\/|\\s|$))\\S+(?:\\.com|\\.net|\\.cc|\\.org|\\.info|\\.xyz|\\.top|\\.vip)(?:\\/\\S*)?)\\s*$", ""),
+            ("推广行", "(?m)^\\s*(?:[\\u4e00-\\u9fa5A-Za-z0-9]{0,18}(?:广告|推广|推荐|赞助|招商|首发|独家授权)[\\u4e00-\\u9fa5A-Za-z0-9]{0,18}|(?!(?:https?:\\/\\/)?(?:www\\.)?example\\.(?:com|net|org)(?:\\/|\\s|$))\\S+(?:\\.com|\\.net|\\.cc|\\.org|\\.info|\\.xyz|\\.top|\\.vip)(?:\\/\\S*)?)\\s*$", ""),
             ("多余分隔", "(?m)^\\s*[-=_*·•~—]{3,}\\s*$", "")
         ]
     }
