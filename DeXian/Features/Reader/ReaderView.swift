@@ -468,6 +468,29 @@ struct TextReaderView: View {
     @EnvironmentObject private var settings: SettingsStore
     @Environment(\.colorScheme) private var colorScheme
 
+    /// 排版参数快照。滑块连续变化时延迟应用，避免整章 TextKit 每档重排。
+    private struct Typography: Equatable {
+        var fontSize: Double
+        var lineSpacing: Double
+        var paragraphSpacing: Double
+        var fontFamily: String
+        var textIndent: Bool
+    }
+
+    @State private var typography: Typography?
+
+    private var currentTypography: Typography {
+        Typography(
+            fontSize: settings.fontSize,
+            lineSpacing: settings.lineSpacing,
+            paragraphSpacing: settings.paragraphSpacing,
+            fontFamily: settings.fontFamily,
+            textIndent: settings.textIndent
+        )
+    }
+
+    private var activeTypography: Typography { typography ?? currentTypography }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
@@ -489,8 +512,8 @@ struct TextReaderView: View {
                             text: displayText,
                             font: bodyFont,
                             color: textUIColor,
-                            lineSpacing: CGFloat(settings.lineSpacing),
-                            paragraphSpacing: CGFloat(settings.paragraphSpacing),
+                            lineSpacing: CGFloat(activeTypography.lineSpacing),
+                            paragraphSpacing: CGFloat(activeTypography.paragraphSpacing),
                             selectable: true,
                             justified: true
                         )
@@ -508,12 +531,21 @@ struct TextReaderView: View {
                 proxy.scrollTo("content", anchor: .top)
             }
         }
+        .task(id: currentTypography) {
+            let target = currentTypography
+            // 首次进入立即应用；之后拖动滑块时合并短时间内的连续变化。
+            if typography != nil {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard !Task.isCancelled else { return }
+            }
+            typography = target
+        }
     }
 
     private var chapterTitle: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.md) {
             Text(viewModel.currentChapter?.title ?? "")
-                .font(.system(size: settings.fontSize + 5, weight: .bold))
+                .font(.system(size: activeTypography.fontSize + 5, weight: .bold))
                 .foregroundStyle(textColor)
 
             Rectangle()
@@ -569,7 +601,7 @@ struct TextReaderView: View {
 
     /// 展示用正文：空行丢弃，段首按设置决定是否缩进两格
     private var displayText: String {
-        ReaderTextFormatting.displayText(viewModel.content, indent: settings.textIndent)
+        ReaderTextFormatting.displayText(viewModel.content, indent: activeTypography.textIndent)
     }
 
     /// 正文字体。
@@ -577,7 +609,7 @@ struct TextReaderView: View {
     /// 与翻页模式共用 `PageSplitter.uiFont`：两种模式必须拿同一个 UIFont，
     /// 否则「等宽」这类字体在两种模式下度量不同，同一章换模式后行宽会变。
     private var bodyFont: UIFont {
-        PageSplitter.uiFont(family: settings.fontFamily, size: settings.fontSize)
+        PageSplitter.uiFont(family: activeTypography.fontFamily, size: activeTypography.fontSize)
     }
 
     private var textUIColor: UIColor {

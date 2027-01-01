@@ -115,6 +115,30 @@ struct ReaderTextView: UIViewRepresentable {
     var selectable: Bool
     var justified: Bool
 
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    /// 缓存上一次渲染参数与测量结果。
+    ///
+    /// 字号滑块拖动时 SwiftUI 会频繁调用 updateUIView / sizeThatFits；
+    /// 整章 TextKit 排版不能每次都重做，否则滚动模式调字号会明显卡顿。
+    final class Coordinator {
+        var text: String?
+        var font: UIFont?
+        var color: UIColor?
+        var lineSpacing: CGFloat?
+        var paragraphSpacing: CGFloat?
+        var justified: Bool?
+        var selectable: Bool?
+
+        var measuredWidth: CGFloat?
+        var measuredHeight: CGFloat?
+        var measuredText: String?
+        var measuredFont: UIFont?
+        var measuredLineSpacing: CGFloat?
+        var measuredParagraphSpacing: CGFloat?
+        var measuredJustified: Bool?
+    }
+
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
         view.isEditable = false
@@ -137,6 +161,16 @@ struct ReaderTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
+        let coordinator = context.coordinator
+        if coordinator.text == text,
+           coordinator.font == font,
+           coordinator.color == color,
+           coordinator.lineSpacing == lineSpacing,
+           coordinator.paragraphSpacing == paragraphSpacing,
+           coordinator.justified == justified,
+           coordinator.selectable == selectable {
+            return
+        }
         view.isSelectable = selectable
         // 选中高亮用主题色，深色背景下系统默认的蓝色很刺眼
         view.tintColor = color
@@ -150,6 +184,13 @@ struct ReaderTextView: UIViewRepresentable {
                 justified: justified
             )
         )
+        coordinator.text = text
+        coordinator.font = font
+        coordinator.color = color
+        coordinator.lineSpacing = lineSpacing
+        coordinator.paragraphSpacing = paragraphSpacing
+        coordinator.justified = justified
+        coordinator.selectable = selectable
     }
 
     /// 高度按实际的 TextKit 排版结果上报。
@@ -165,6 +206,16 @@ struct ReaderTextView: UIViewRepresentable {
         // 宽度未知（第一次布局）时返回 nil，让 SwiftUI 用理想尺寸，
         // 等真实宽度回来再量 —— 用 0 宽度量出来的高度是错的。
         guard let width = proposal.width, width.isFinite, width > 1 else { return nil }
+        let coordinator = context.coordinator
+        if coordinator.measuredWidth == width,
+           coordinator.measuredText == text,
+           coordinator.measuredFont == font,
+           coordinator.measuredLineSpacing == lineSpacing,
+           coordinator.measuredParagraphSpacing == paragraphSpacing,
+           coordinator.measuredJustified == justified,
+           let cached = coordinator.measuredHeight {
+            return CGSize(width: width, height: cached)
+        }
         let height = ReaderTextStyle.height(
             of: text,
             font: font,
@@ -173,6 +224,14 @@ struct ReaderTextView: UIViewRepresentable {
             justified: justified,
             width: width
         )
-        return CGSize(width: width, height: height + 2)
+        let result = CGSize(width: width, height: height + 2)
+        coordinator.measuredWidth = width
+        coordinator.measuredHeight = result.height
+        coordinator.measuredText = text
+        coordinator.measuredFont = font
+        coordinator.measuredLineSpacing = lineSpacing
+        coordinator.measuredParagraphSpacing = paragraphSpacing
+        coordinator.measuredJustified = justified
+        return result
     }
 }
