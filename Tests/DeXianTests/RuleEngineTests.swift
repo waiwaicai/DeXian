@@ -3579,17 +3579,44 @@ final class RssTests: XCTestCase {
     // MARK: 求值超时保护
 
     /// 死循环脚本必须限时返回 nil，引擎毒化后不再占用线程。
+    ///
+    /// 用 3 秒自旋而不是 `while(true)`：JSC 没有中断 API，真正无限的循环会永久
+    /// 占住求值线程 —— CI 的 iOS 模拟器上实测整个测试进程卡死（连后建的新引擎
+    /// 也一起被拖住）。自旋 3 秒足以触发 1 秒超时，之后自行结束释放线程。
     func testEvaluateTimeoutPoisonsEngine() {
         let saved = JSEngine.evaluationTimeout
         JSEngine.evaluationTimeout = 1
         defer { JSEngine.evaluationTimeout = saved }
         let engine = JSEngine()
         let start = Date()
-        XCTAssertNil(engine.evaluate("while(true){}"))
-        XCTAssertLessThan(Date().timeIntervalSince(start), 15)
-        XCTAssertNil(engine.evaluate("1+1"))
+        let spin = "var __t = Date.now(); while (Date.now() - __t < 3000) {}"
+        XCTAssertNil(engine.evaluate(spin))
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertLessThan(elapsed, 2.5, "超时应在 ~1s 返回，而不是等自旋跑完（实际 \(elapsed)s）")
+        XCTAssertNil(engine.evaluate("1+1"), "超时后引擎应被毒化")
+        print("[diag] timeout elapsed=\(elapsed)s")
+
+        // 探测本身用更长超时，避免探测被拖住时反过来毒化新引擎。
+        JSEngine.evaluationTimeout = 10
+        // 限时探测：自旋线程尚未结束时，另建引擎求值是否被拖住（不卡死 CI）。
+        final class Probe { var value: Any? }
+        let probe = Probe()
+        let done = DispatchSemaphore(value: 0)
         let fresh = JSEngine()
+        let probeStart = Date()
+        Thread {
+            probe.value = fresh.evaluate("1+1")
+            done.signal()
+        }.start()
+        let completed = done.wait(timeout: .now() + 2.0) == .success
+        print("[diag] fresh engine during spin: completed=\(completed) wait=\(Date().timeIntervalSince(probeStart))s value=\(String(describing: probe.value))")
+
+        // 等自旋自己结束（从 start 起约 3s），线程释放后再验证新引擎可用。
+        let remaining = 3.3 - Date().timeIntervalSince(start)
+        if remaining > 0 { Thread.sleep(forTimeInterval: remaining) }
         XCTAssertEqual(fresh.evaluate("1+1") as? Int64, 2)
+        // 毒化引擎的后续求值立即返回 nil，不再排队。
+        XCTAssertNil(engine.evaluate("2+2"))
     }
 
 }
