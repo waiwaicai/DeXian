@@ -60,6 +60,7 @@ jobs:
 
       - name: 运行单元测试（不阻断出包）
         continue-on-error: true
+        timeout-minutes: 15
         run: |
           set +e
           # 不使用管道：head/grep 提前退出会给上游 SIGPIPE，产生 134/141 假失败
