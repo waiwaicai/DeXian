@@ -19,6 +19,14 @@ struct RssArticleView: View {
 
     @State private var forceWebView = false
     @State private var showInAppBrowser = false
+    /// ruleContent 自绘的播放器页（hls.js / video / iframe）整页交给 WebView，
+    /// 拍平成文字块会把播放器和脚本全丢掉，表现就是「订阅源视频无法播放」。
+    @State private var webHTML: String?
+
+    private var sourceHeader: String {
+        guard let sourceId, let source = rss.source(id: sourceId) else { return "" }
+        return source.header
+    }
 
     private var shouldUseWebView: Bool {
         guard let sourceId, let source = rss.source(id: sourceId) else { return false }
@@ -31,7 +39,7 @@ struct RssArticleView: View {
 
     var body: some View {
         if shouldUseWebView || forceWebView {
-            RSSWebView(urlString: article.link)
+            RSSWebView(urlString: article.link, html: webHTML, baseUrl: article.link, header: sourceHeader)
                 .ignoresSafeArea(.container, edges: .bottom)
         } else {
         ZStack {
@@ -189,8 +197,13 @@ struct RssArticleView: View {
         do {
             let html = try await RssEngine(source: source)
                 .articleContent(link: article.link, title: article.title)
-            blocks = RssContentRenderer.render(html: html, baseUrl: article.link)
-            if blocks.isEmpty { forceWebView = true }
+            if RssContentRenderer.requiresWebView(html: html) {
+                webHTML = html
+                forceWebView = true
+            } else {
+                blocks = RssContentRenderer.render(html: html, baseUrl: article.link)
+                if blocks.isEmpty { forceWebView = true }
+            }
             state = .loaded
         } catch {
             state = .failed((error as? LocalizedError)?.errorDescription ?? SourceError.describe(error))
@@ -208,23 +221,59 @@ enum RssBlock {
 /// 这类页面不是静态 HTML，交给系统 WebView 保留登录态和脚本执行。
 struct RSSWebView: UIViewRepresentable {
     let urlString: String
+    var html: String? = nil
+    var baseUrl: String? = nil
+    var header: String = ""
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
+        configuration.allowsInlineMediaPlayback = true
+        configuration.mediaTypesRequiringUserActionForPlayback = []
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.allowsBackForwardNavigationGestures = true
-        if let url = URL(string: RuleUtil.sanitizeURL(RuleUtil.absoluteURL(urlString, base: nil))) {
+        if let ua = Self.userAgent(from: header), !ua.isEmpty {
+            view.customUserAgent = ua
+        }
+        if let html, !html.isBlank {
+            let base = URL(string: RuleUtil.sanitizeURL(RuleUtil.absoluteURL(baseUrl ?? urlString, base: nil)))
+            view.loadHTMLString(html, baseURL: base)
+        } else if let url = URL(string: RuleUtil.sanitizeURL(RuleUtil.absoluteURL(urlString, base: nil))) {
             view.load(URLRequest(url: url))
         }
         return view
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    private static func userAgent(from header: String) -> String? {
+        let raw = header.trimmed
+        guard raw.hasPrefix("{"), let dict = raw.jsonObject as? [String: Any] else { return nil }
+        for (key, value) in dict where key.lowercased() == "user-agent" {
+            return RuleUtil.asString(value)
+        }
+        return nil
+    }
 }
 
 /// 把订阅源返回的正文（HTML 或纯文本）转成可渲染的块序列。
 enum RssContentRenderer {
+
+    /// 正文是否是「必须整页渲染」的播放器 / 交互页。
+    /// 含 video / audio / iframe，或带 hls / m3u8 / player 脚本的页面，
+    /// 拍平成文字块会丢失播放能力，交给 WebView 保留脚本与媒体标签。
+    static func requiresWebView(html: String) -> Bool {
+        let lowered = html.lowercased()
+        if lowered.contains("<video") || lowered.contains("<audio") || lowered.contains("<iframe") {
+            return true
+        }
+        if lowered.contains("<script"),
+           lowered.contains("hls") || lowered.contains(".m3u8")
+            || lowered.contains("player") || lowered.contains("dplayer") {
+            return true
+        }
+        return false
+    }
 
     static func render(html: String, baseUrl: String) -> [RssBlock] {
         let value = html.trimmed

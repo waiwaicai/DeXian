@@ -801,6 +801,16 @@ final class AnalyzeRule {
             return .strings([expanded])
         }
 
+        // 内容为 JSON 时按内容类型路由（对齐 Legado SourceRule：isJSON → Mode.Json）。
+        // 裸键（title / nickname）与 URL 模板里的 {$.id} 都走 JSONPath；
+        // 旧实现按规则前缀判定，裸键被当 CSS 选择器，书名 / 书号 / 目录全空。
+        if contentIsJSON(),
+           !Self.startsWithJSMarker(expanded),
+           !Self.hasExplicitNonJSONMarker(expanded),
+           !LegacySelector.isLegacy(expanded) {
+            return evaluateJSONRule(expanded)
+        }
+
         let (kind, body) = RuleSyntax.detectKind(expanded)
 
 
@@ -1261,17 +1271,93 @@ final class AnalyzeRule {
 
     private func jsonContent() -> Any? {
         if let dictionary = context.content as? [String: Any] { return dictionary }
-
         if let array = context.content as? [Any] { return array }
-
         if let text = context.content as? String { return text.jsonObject }
-
         if let node = context.content as? HTMLNode { return node.rawText.jsonObject }
-
         return nil
-
     }
 
+    /// 当前内容是否为 JSON（对齐 Legado setContent 里的 isJSON 判定）。
+    private func contentIsJSON() -> Bool {
+        if context.content is HTMLNode { return false }
+        if context.content is [HTMLNode] { return false }
+        return jsonContent() != nil
+    }
+
+    /// 显式声明了非 JSON 的解析方式时，不应被内容类型强行改路由。
+    private static func hasExplicitNonJSONMarker(_ text: String) -> Bool {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for prefix in ["@css:", "@xpath:", "@regex:", "@@", ":regex:", "//", "(/", "./"] {
+            if value.hasPrefix(prefix) { return true }
+        }
+        return false
+    }
+
+    /// JSON 内容下的规则求值：裸键补 "$."，{$.path} 单花括号插值后当文本。
+    private func evaluateJSONRule(_ rule: String) -> RuleValue {
+        guard let json = jsonContent() else { return .strings([]) }
+        let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("{$.") {
+            let replaced = interpolateJSONBraces(trimmed, json: json)
+            if !replaced.isBlank { return .strings([replaced]) }
+        }
+        var path = trimmed
+        var collectAll = false
+        if path.hasSuffix("#") {
+            collectAll = true
+            path = String(path.dropLast())
+        }
+        if !path.hasPrefix("$") { path = "$." + path }
+        let results = JSONPath.query(path, json: json)
+        if collectAll {
+            var flattened: [String] = []
+            for result in results {
+                if let array = result as? [Any] {
+                    flattened.append(contentsOf: array.map { RuleUtil.asString($0) ?? "" })
+                } else {
+                    flattened.append(RuleUtil.asString(result) ?? "")
+                }
+            }
+            return .strings(flattened)
+        }
+        if results.count == 1, let array = results[0] as? [Any] {
+            return .strings(array.map { RuleUtil.asString($0) ?? "" })
+        }
+        return .raw(results.count == 1 ? results[0] : results)
+    }
+
+    /// 替换 URL 模板里的 {$.path}（对齐 AnalyzeByJSonPath.innerRule("{$.")）。
+    private func interpolateJSONBraces(_ text: String, json: Any) -> String {
+        var result = ""
+        var index = text.startIndex
+        while index < text.endIndex {
+            guard let open = text.range(of: "{$.", range: index..<text.endIndex) else {
+                result += text[index...]
+                break
+            }
+            result += text[index..<open.lowerBound]
+            var depth = 1
+            var cursor = open.upperBound
+            while cursor < text.endIndex {
+                let character = text[cursor]
+                if character == "{" { depth += 1 }
+                if character == "}" {
+                    depth -= 1
+                    if depth == 0 { break }
+                }
+                cursor = text.index(after: cursor)
+            }
+            guard cursor < text.endIndex else {
+                result += text[open.lowerBound...]
+                break
+            }
+            let expression = "$." + String(text[open.upperBound..<cursor])
+            let values = JSONPath.query(expression, json: json)
+            result += values.compactMap { RuleUtil.asString($0) }.joined(separator: "\n")
+            index = text.index(after: cursor)
+        }
+        return result
+    }
 
 
     private func jsonFromValue(_ value: RuleValue) -> Any? {

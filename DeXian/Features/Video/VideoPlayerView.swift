@@ -113,6 +113,13 @@ struct VideoPlayerView: View {
         .onChange(of: controller.isPlaying) { playing in
             if playing { scheduleHideControls() }
         }
+        // 画面尺寸落定后按真实宽高比校正全屏方向：
+        // 竖版短剧保持竖屏，横版影视才转横屏（起播瞬间尺寸可能还未知）。
+        .onChange(of: controller.videoSize) { _ in
+            if isFullScreen {
+                DeXianAppDelegate.apply(landscape: !controller.isPortraitVideo)
+            }
+        }
         // 退出页面务必收回横屏许可，否则书架会跟着转
         .onDisappear {
             isViewActive = false
@@ -124,8 +131,12 @@ struct VideoPlayerView: View {
     }
 
     private var playerHeight: CGFloat {
-        // 竖屏内嵌播放区按 16:9 给高度，太小会比控制层还矮
-        max(200, UIScreen.main.bounds.width * 9 / 16)
+        // 横版按 16:9 给高度；竖版短剧给更高的内嵌区，避免画面缩成中间一条。
+        let width = UIScreen.main.bounds.width
+        if controller.isPortraitVideo {
+            return min(width * 16 / 9, UIScreen.main.bounds.height * 0.62)
+        }
+        return max(200, width * 9 / 16)
     }
 
     // MARK: 播放区
@@ -488,7 +499,8 @@ struct VideoPlayerView: View {
     private func toggleFullScreen() {
         let next = !viewModel.isVideoFullScreen
         viewModel.isVideoFullScreen = next
-        DeXianAppDelegate.apply(landscape: next)
+        // 竖版视频全屏仍保持竖屏；只有横版才请求横屏。
+        DeXianAppDelegate.apply(landscape: next && !controller.isPortraitVideo)
         showControls = true
         scheduleHideControls()
     }

@@ -16,6 +16,9 @@ final class VideoPlaybackController: ObservableObject {
     @Published private(set) var isBuffering = false
     @Published private(set) var currentSeconds: Double = 0
     @Published private(set) var duration: Double = 0
+    /// 视频画面尺寸（含旋转后的呈现尺寸）。竖屏短剧据此保持竖屏全屏，
+    /// 不再被一律转成横屏导致画面只占中间一条。
+    @Published private(set) var videoSize: CGSize = .zero
     /// 屏幕亮度（0...1），与系统亮度同步
     @Published private(set) var brightness: Double = Double(UIScreen.main.brightness)
     /// 媒体音量（0...1）
@@ -31,6 +34,12 @@ final class VideoPlaybackController: ObservableObject {
     private var statusObservation: NSKeyValueObservation?
     private var rateObservation: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
+    private var sizeObservation: NSKeyValueObservation?
+
+    /// 是否为竖版视频（高 > 宽）。尺寸未知时返回 false，沿用横屏默认。
+    var isPortraitVideo: Bool {
+        videoSize.width > 0 && videoSize.height > videoSize.width
+    }
 
     /// 用 MPVolumeView 里的 UISlider 写系统音量。
     ///
@@ -71,6 +80,7 @@ final class VideoPlaybackController: ObservableObject {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         statusObservation?.invalidate()
         rateObservation?.invalidate()
+        sizeObservation?.invalidate()
     }
 
     var hasItem: Bool { player.currentItem != nil }
@@ -85,6 +95,7 @@ final class VideoPlaybackController: ObservableObject {
 
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         statusObservation?.invalidate()
+        sizeObservation?.invalidate()
 
         let item = AVPlayerItem(url: url)
         // HLS 分片本来就边下边播，关掉可以少等一两秒才起播
@@ -94,6 +105,12 @@ final class VideoPlaybackController: ObservableObject {
         duration = 0
         isBuffering = true
         error = nil
+        videoSize = .zero
+
+        sizeObservation = item.observe(\AVPlayerItem.presentationSize, options: [.new]) { [weak self] item, _ in
+            let size = item.presentationSize
+            DispatchQueue.main.async { self?.videoSize = size }
+        }
 
         statusObservation = item.observe(\AVPlayerItem.status, options: [.new]) { [weak self] item, _ in
             // KVO 回调不保证在主线程，且这里要改 @Published，
@@ -137,11 +154,14 @@ final class VideoPlaybackController: ObservableObject {
         endObserver = nil
         statusObservation?.invalidate()
         statusObservation = nil
+        sizeObservation?.invalidate()
+        sizeObservation = nil
         isPlaying = false
         isBuffering = false
         error = nil
         currentSeconds = 0
         duration = 0
+        videoSize = .zero
     }
     /// 跳转到指定秒数。拖动进度条与横滑快进都走这里。
     func seek(to seconds: Double) {

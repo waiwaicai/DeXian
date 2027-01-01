@@ -725,6 +725,39 @@ final class RuleEngineTests: XCTestCase {
         XCTAssertEqual(analyzer.listItems("class.item").count, 3)
     }
 
+    /// 裸标签 / CSS 主体 + 位置索引（a.0@href）也是 Legado 默认规则。
+    /// 旧实现只认 class./tag./id./text. 前缀，a.0 被当成「class 名为 0 的 a」，
+    /// 书籍地址 / 章节地址全空，目录调不出来。
+    func testLegacySelectorBareTagIndex() {
+        let root = document()
+        XCTAssertTrue(LegacySelector.isLegacy("a.0"))
+        XCTAssertTrue(LegacySelector.isLegacy("a[1:]"))
+        XCTAssertTrue(LegacySelector.isLegacy("div.item!0"))
+        // CSS 属性选择器内容非数字，不应被误判为索引
+        XCTAssertFalse(LegacySelector.isLegacy("a[href]"))
+        let first = LegacySelector.select("a.0", in: root)
+        XCTAssertEqual(first.count, 1)
+        XCTAssertEqual(first.first?.attribute("href"), "/book/1")
+        let analyzer = AnalyzeRule(content: html)
+        XCTAssertEqual(analyzer.string("a.0@href"), "/book/1")
+    }
+
+    /// JSON 内容按内容类型路由（对齐 Legado isJSON → Mode.Json）：
+    /// 裸键 title / nickname 直接取值，URL 模板里的 {$.id} 单花括号插值。
+    /// 旧实现按规则前缀判定，裸键被当 CSS 选择器，书名 / 书号 / 目录全空。
+    func testAnalyzeRuleJSONBareKeyAndBraceInterpolation() {
+        let json = """
+        {"id": 42775206, "title": "天元仙记", "nickname": "董小风",
+         "data": {"list": [{"name": "书一"}, {"name": "书二"}]}}
+        """
+        let analyzer = AnalyzeRule(content: json)
+        XCTAssertEqual(analyzer.string("title"), "天元仙记")
+        XCTAssertEqual(analyzer.string("nickname"), "董小风")
+        XCTAssertEqual(analyzer.string("https://x.com/album?albumId={$.id}"),
+                       "https://x.com/album?albumId=42775206")
+        XCTAssertEqual(analyzer.listItems("$.data.list").count, 2)
+    }
+
     /// 环状 DOM 不能把选择器拖进死循环。
     ///
     /// 书源规则自建节点、或解析异常时有可能出现自引用，

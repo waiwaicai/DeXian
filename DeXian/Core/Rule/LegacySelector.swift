@@ -24,7 +24,11 @@ enum LegacySelector {
         for prefix in ["class.", "tag.", "id.", "text."] where value.hasPrefix(prefix) {
             return true
         }
-        return false
+        // 裸标签 / CSS 主体 + 位置索引（a.0@href、div.item!0、a[1:]）也是
+        // Legado 默认规则：索引处理器与类型前缀无关，只看尾部有没有索引。
+        // 不识别的话 a.0 会被当成「class 名为 0 的 a」，一条都匹配不到，
+        // 表现就是书籍地址 / 章节地址全空（目录调不出来）。
+        return hasIndexSuffix(value)
     }
 
     /// 求值：返回匹配节点（按文档顺序去重）。
@@ -65,7 +69,11 @@ enum LegacySelector {
             let content = String(text[text.index(after: open)...].dropLast())
             let rule = String(text[..<open]).trimmingCharacters(in: .whitespacesAndNewlines)
             let items = parseBracketContent(content)
-            return Parsed(rule: rule, indexes: items.indexes, exclusion: items.exclusion)
+            // 只有内容确实是索引时才剥离方括号；a[href] 这类 CSS 属性
+            // 选择器内容非数字，必须原样交给 CSS 引擎。
+            if !items.indexes.isEmpty {
+                return Parsed(rule: rule, indexes: items.indexes, exclusion: items.exclusion)
+            }
         }
 
         // 传统写法：tag.span.0 / class.book.1:3 / tag.div!0:3
@@ -82,10 +90,35 @@ enum LegacySelector {
             let separator = characters[cursor - 1]
             let body = String(characters[cursor..<end])
             if let indexes = parseIndexList(body) {
-                return Parsed(rule: text, indexes: indexes, exclusion: separator == "!")
+                // 剥掉索引后缀再求值主体：裸标签 a.0 的主体是 a，
+                // 留着 .0 会被 CSS 当成类名导致选不中。
+                let rule = String(characters[0..<(cursor - 1)])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return Parsed(rule: rule, indexes: indexes, exclusion: separator == "!")
             }
         }
         return Parsed(rule: text)
+    }
+
+    /// 尾部是否带位置索引（.0 / !0:3 / [1:]），与 parse 的判定保持一致。
+    private static func hasIndexSuffix(_ text: String) -> Bool {
+        if text.hasSuffix("]"), let open = lastTopLevelIndex(of: "[", in: text) {
+            let content = String(text[text.index(after: open)...].dropLast())
+            return !parseBracketContent(content).indexes.isEmpty
+        }
+        let characters = Array(text)
+        var end = characters.count
+        while end > 0, characters[end - 1] == " " { end -= 1 }
+        var cursor = end
+        while cursor > 0 {
+            let character = characters[cursor - 1]
+            if character.isNumber || character == "-" || character == ":" { cursor -= 1; continue }
+            break
+        }
+        if cursor < end, cursor > 0, characters[cursor - 1] == "." || characters[cursor - 1] == "!" {
+            return parseIndexList(String(characters[cursor..<end])) != nil
+        }
+        return false
     }
 
     private static func parseBracketContent(_ content: String) -> (indexes: [Index], exclusion: Bool) {
