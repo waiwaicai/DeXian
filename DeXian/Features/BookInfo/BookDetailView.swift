@@ -14,6 +14,9 @@ struct BookDetailView: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var shelfBook: ShelfBook?
+    /// 详情 / 目录求值后引擎里的书源变量（含搜索期 @put 与详情期 java.put）。
+    /// 入架时一并带走，阅读器才能拿到 sign / uid / bookId 等播放必需值。
+    @State private var loadedVariables: [String: String] = [:]
     /// 整本离线缓存进度
     @State private var cacheProgress = ChapterCache.Progress()
     private let cacheTicker = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
@@ -363,7 +366,7 @@ struct BookDetailView: View {
             isLoading = false
             return
         }
-        let engine = SourceEngine(source: source)
+        let engine = SourceEngine(source: source, variables: searchBook.variable)
 
         do {
             // api 型书源（如大量 JSON 接口源）搜索结果的 detailUrl 常为空，
@@ -391,6 +394,7 @@ struct BookDetailView: View {
             // 阅读器会在打开时把书籍页当成唯一一章解析。
             errorMessage = canReadWithoutToc ? nil : SourceError.describe(error)
         }
+        loadedVariables = engine.variableSnapshot
         isLoading = false
     }
 
@@ -427,6 +431,7 @@ struct BookDetailView: View {
 
     private func addToShelf() {
         var book = ShelfBook(search: searchBook, info: displayInfo, tocUrl: info?.tocUrl)
+        book.variable = loadedVariables.isEmpty ? searchBook.variable : loadedVariables
         book.chapters = chapters
         book.totalChapterCount = chapters.count
         if let last = chapters.last { book.latestChapterTitle = last.title }
@@ -446,6 +451,7 @@ struct BookDetailView: View {
         ) ?? shelfBook
         if book == nil {
             var created = ShelfBook(search: searchBook, info: displayInfo, tocUrl: info?.tocUrl)
+            created.variable = loadedVariables.isEmpty ? searchBook.variable : loadedVariables
             created.chapters = chapters
             created.totalChapterCount = chapters.count
             book = created

@@ -1296,7 +1296,13 @@ final class AnalyzeRule {
     /// JSON 内容下的规则求值：裸键补 "$."，{$.path} 单花括号插值后当文本。
     private func evaluateJSONRule(_ rule: String) -> RuleValue {
         guard let json = jsonContent() else { return .strings([]) }
-        let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 内容类型路由发生在 detectKind 之前，显式 @json: 标志还留在规则上。
+        // 不剥掉就会给标志也补 "$." 前缀（$.@JSon:$.data.*），整条路径作废，
+        // 书名 / 列表 / 目录全部为空（新人漫画等大量 @JSon: 源搜不到书）。
+        if trimmed.lowercased().hasPrefix("@json:") {
+            trimmed = String(trimmed.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         if trimmed.contains("{$.") {
             let replaced = interpolateJSONBraces(trimmed, json: json)
             if !replaced.isBlank { return .strings([replaced]) }

@@ -3,6 +3,16 @@ import CoreFoundation
 import JavaScriptCore
 import CryptoKit
 
+/// HTMLNode 的 ObjC 载体。
+///
+/// JSValue(object:) 只接受 NSObject 子类，而 HTMLNode 是纯 Swift 类。
+/// 用这个盒子把节点挂到 JS 元素包装对象上（不可枚举属性 __dxNode），
+/// 桥接回 Swift 时才能还原成 HTMLNode，让后续规则继续按元素求值。
+final class HTMLNodeBox: NSObject {
+    let node: HTMLNode
+    init(_ node: HTMLNode) { self.node = node }
+}
+
 /// 书源 JavaScript 运行时。
 ///
 /// 对齐 Legado 的 Rhino 环境：暴露 java / source / book / chapter / cookie / cache
@@ -78,6 +88,15 @@ final class JSEngine {
     let context: JSContext?
     private let lock = NSRecursiveLock()
 
+    /// 单次求值的墙钟上限。死循环脚本（while(true){} 等）会永久占住
+    /// 一个线程；JavaScriptCore 没有中断 API，只能限时放弃并毒化引擎，
+    /// 防止后续规则继续往同一个引擎里排队造成线程饥饿。
+    /// 设成 var 便于测试调小。
+    static var evaluationTimeout: TimeInterval = 90
+    private let stateLock = NSLock()
+    private var abandoned = false
+    private var userActionWaitCount = 0
+
     /// 书源级变量（Legado 的 source.getVariable / setVariable）。
     ///
     /// 由 SourceEngine 在构造时注入、求值后取回并落盘，因此不能是 private：
@@ -138,20 +157,18 @@ final class JSEngine {
     // MARK: 求值
 
     /// 求值脚本。返回 String / Int64 / Double / Bool / JSON 对象。
-    /// JS 求值专用线程。
+    /// JS 求值专用线程标记。
     ///
     /// 书源脚本里会有 `java.ajax` 这类同步网络调用，必须在求值期间阻塞。
     /// 如果直接在 Swift 并发协作线程池上求值，阻塞会占满池线程
-    /// （iPhone 通常只有 6 个左右），后续 Task 拿不到线程就会整页卡死，
-    /// 最终被系统看门狗强杀。这里统一把求值放到专用线程串行执行。
-    /// 用 specific 标记队列身份：脚本内部会回调 java.getString，
-    /// 进而重入 evaluate。若直接对串行队列 sync 会自锁死，这里做可重入判断。
-    private static let evaluationQueueKey = DispatchSpecificKey<UInt8>()
-    private static let evaluationQueue: DispatchQueue = {
-        let queue = DispatchQueue(label: "com.dexian.js.evaluate", attributes: .concurrent)
-        queue.setSpecific(key: evaluationQueueKey, value: 1)
-        return queue
-    }()
+    /// （iPhone 通常只有 6 个左右），后续 Task 拿不到线程就会整页卡死。
+    ///
+    /// 不能用 GCD 队列承载求值：调用方阻塞在信号量上时，内核工作队列
+    /// 把这些线程视为「忙」，不再为同桶（甚至更低 QoS）的新任务派线程，
+    /// 并发搜索时整批源的求值任务排队 90 秒超时（实测 4/25 源目录全空）。
+    /// 改用 Thread（pthread_create 直建，不受工作队列启发式限制），
+    /// 每次求值一条独立线程，脚本回调重入靠线程本地标记识别。
+    private static let evalThreadKey = "com.dexian.js.evaluate.thread"
 
     /// 供需要「等待用户操作」的脚本调用（如 java.startBrowserAwait）。
     /// 由外部注入：运行在后台线程，内部自行切主线程弹出界面。
@@ -223,6 +240,8 @@ final class JSEngine {
     /// 脚本运行在专用线程上，这里用信号量阻塞不会影响协作线程池。
     func waitForUserAction(url: String, title: String) -> String {
         guard let awaitUserAction else { return "" }
+        stateLock.lock(); userActionWaitCount += 1; stateLock.unlock()
+        defer { stateLock.lock(); userActionWaitCount -= 1; stateLock.unlock() }
         return awaitUserAction(url, title)
     }
 
@@ -234,15 +253,43 @@ final class JSEngine {
     /// 用参数传递而非成员变量：脚本内部还会调 java.getString 之类重入求值，
     /// 成员变量会被那些嵌套求值误消费，参数则天然只作用于当前这一次。
     func evaluate(_ script: String, resultOverride: JSValue? = nil) -> Any? {
-        // 已在专用线程上（脚本回调重入）：直接求值，避免对同一队列 sync 死锁
-        if DispatchQueue.getSpecific(key: JSEngine.evaluationQueueKey) != nil {
+        stateLock.lock()
+        let isAbandoned = abandoned
+        stateLock.unlock()
+        if isAbandoned { return nil }
+        // 已在求值线程上（脚本回调重入）：直接求值，避免再开线程等自己
+        if Thread.current.threadDictionary[JSEngine.evalThreadKey] != nil {
             return evaluateOnQueue(script, resultOverride: resultOverride)
         }
-        var output: Any?
-        JSEngine.evaluationQueue.sync {
-            output = evaluateOnQueue(script, resultOverride: resultOverride)
+        // 限时等待而不是无限 sync：脚本死循环时调用方必须能拿回控制权。
+        // 超时后脚本线程无法强杀（JSC 无中断 API），但引擎被毒化，
+        // 后续求值直接返回 nil，不会再排队占线程。
+        final class OutputBox { var value: Any? }
+        let box = OutputBox()
+        let semaphore = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            Thread.current.threadDictionary[JSEngine.evalThreadKey] = true
+            box.value = self.evaluateOnQueue(script, resultOverride: resultOverride)
+            semaphore.signal()
         }
-        return output
+        thread.stackSize = 512 * 1024
+        thread.qualityOfService = .utility
+        thread.start()
+        var deadline = DispatchTime.now() + JSEngine.evaluationTimeout
+        while true {
+            if semaphore.wait(timeout: deadline) == .success { return box.value }
+            stateLock.lock()
+            let waitingUser = userActionWaitCount > 0
+            stateLock.unlock()
+            // 等用户完成验证码 / 登录的时间不计入超时。
+            if waitingUser {
+                deadline = DispatchTime.now() + JSEngine.evaluationTimeout
+                continue
+            }
+            stateLock.lock(); abandoned = true; stateLock.unlock()
+            Log.debugLog("JS", "evaluate timeout (\(Int(JSEngine.evaluationTimeout))s), engine abandoned: " + String(script.prefix(80)))
+            return nil
+        }
     }
 
     private func evaluateOnQueue(_ script: String, resultOverride: JSValue? = nil) -> Any? {
@@ -408,6 +455,10 @@ final class JSEngine {
         if let node = value as? HTMLNode { return wrapElement(node, in: context) }
         if let nodes = value as? [HTMLNode] {
             return JSEngine.makeElementListValue(nodes, engine: self, in: context)
+        }
+        // Java 列表展开后是 [Any]（元素为 HTMLNode），同样按元素集合交给 JS。
+        if let array = value as? [Any], !array.isEmpty, array.allSatisfy({ $0 is HTMLNode }) {
+            return JSEngine.makeElementListValue(array.compactMap { $0 as? HTMLNode }, engine: self, in: context)
         }
         return JSEngine.jsSafeValue(value)
     }
@@ -1673,6 +1724,24 @@ final class JSEngine {
         }
         object.setObject(selectFirst, forKeyedSubscript: "selectFirst" as NSString)
 
+        // jsoup Element.toString() 是 outerHtml；toJSON 让 JSON.stringify
+        // 也输出 HTML 而不是空对象（元素包装的属性全是函数，会被 stringify 丢弃）。
+        let toString: @convention(block) () -> String = { node.outerHTML }
+        object.setObject(toString, forKeyedSubscript: "toString" as NSString)
+        object.setObject(toString, forKeyedSubscript: "toJSON" as NSString)
+
+        // 不可枚举地挂上节点本体，桥接回 Swift 时还原 HTMLNode。
+        let box = HTMLNodeBox(node)
+        if let nodeValue = JSValue(object: box, in: context),
+           let define = context.objectForKeyedSubscript("Object")?.objectForKeyedSubscript("defineProperty"),
+           !define.isUndefined {
+            let descriptor = JSEngine.newObject(in: context)
+            descriptor.setObject(nodeValue, forKeyedSubscript: "value" as NSString)
+            descriptor.setObject(false, forKeyedSubscript: "enumerable" as NSString)
+            descriptor.setObject(true, forKeyedSubscript: "configurable" as NSString)
+            _ = define.call(withArguments: [object, "__dxNode", descriptor])
+        }
+
         return object
     }
 
@@ -1841,26 +1910,38 @@ final class JSEngine {
             return double
         }
         if value.isArray {
-            let array = value.toArray() ?? []
-            let limited = array.count > maxBridgeCount ? Array(array.prefix(maxBridgeCount)) : array
-            // value.context 可能为 nil（对象已随引擎释放）。
-            // 原写法把 nil 直接传给 JSValue(object:in:)，属于未定义行为；
-            // 这里没有上下文时退回字符串化，绝不构造非法 JSValue。
-            guard let context = value.context else {
-                // 没有上下文就无法构造 JSValue，退回原值的字符串表示，
-                // 既保住了内容，也不会触发未定义行为。
-                return limited.map { String(describing: $0) }
+            // 逐下标取 JSValue 再递归桥接：toArray() 的 ObjC 往返会把
+            // 元素包装对象（属性全是函数）压成空字典，丢掉 __dxNode。
+            let count = Int(value.objectForKeyedSubscript("length")?.toInt32() ?? 0)
+            let limited = min(count, maxBridgeCount)
+            var items: [Any] = []
+            items.reserveCapacity(limited)
+            for index in 0..<limited {
+                let element = value.objectAtIndexedSubscript(index)
+                items.append(swiftValue(element, depth: depth + 1) ?? NSNull())
             }
-            return limited.map { element -> Any? in
-                // 只桥接真正的 Objective-C 对象：toArray() 正常都给 NSObject，
-                // 但一旦混进纯 Swift 值，JSValue(object:) 会走未定义行为。
-                guard let object = element as? NSObject else {
-                    return RuleUtil.asString(element) ?? ""
-                }
-                return swiftValue(JSValue(object: object, in: context), depth: depth + 1)
-            }
+            return items
         }
         if value.isObject {
+            // 元素包装对象：还原成 HTMLNode，后续规则继续按元素求值。
+            if let nodeValue = value.objectForKeyedSubscript("__dxNode"), !nodeValue.isUndefined,
+               let box = nodeValue.toObject() as? HTMLNodeBox {
+                return box.node
+            }
+            // java.util.List 形态（__dxWrapList）：展开成 Swift 数组，
+            // 否则列表规则会把整个对象当成一条条目（目录只有一章、
+            // 标题是 {"1":{},"length":10,…} 的 JSON 垃圾）。
+            if value.objectForKeyedSubscript("__isJavaList")?.toBool() == true {
+                let count = Int(value.objectForKeyedSubscript("length")?.toInt32() ?? 0)
+                let limited = min(count, maxBridgeCount)
+                var items: [Any] = []
+                items.reserveCapacity(limited)
+                for index in 0..<limited {
+                    let element = value.objectAtIndexedSubscript(index)
+                    items.append(swiftValue(element, depth: depth + 1) ?? NSNull())
+                }
+                return items
+            }
             if let object = value.toObject(), JSONSerialization.isValidJSONObject(object) { return object }
             let text = stringFrom(value)
             return text.jsonObject ?? text

@@ -3534,4 +3534,62 @@ final class RssTests: XCTestCase {
         XCTAssertFalse(meta.contains("ruleArticles"))
     }
 
+    // MARK: JSON 显式标志与数组通配符
+
+    /// 内容路由先于 detectKind，@JSon: 标志必须在 JSON 求值里剥掉；
+    /// 数组通配符 $.data.* 要展开成条目（新人漫画等源的 bookList 写法）。
+    func testJSONExplicitMarkerAndArrayWildcard() {
+        let json = "{\"data\":[{\"attributes\":{\"title\":\"书A\"}},{\"attributes\":{\"title\":\"书B\"}}]}"
+        let analyzer = AnalyzeRule(content: json)
+        XCTAssertEqual(analyzer.listItems("@JSon:$.data.*").count, 2)
+        XCTAssertEqual(analyzer.string("@JSon:$.data[0].attributes.title"), "书A")
+        XCTAssertEqual(analyzer.listItems("$.data.*").count, 2)
+    }
+
+    // MARK: JS 元素桥接
+
+    /// java.getElements 的返回值必须还原成 HTMLNode 列表，
+    /// 列表规则才能逐条求章节名 / 链接（久久漫画混淆脚本目录）。
+    func testJSElementsBridgeBackToNodes() {
+        let html = "<ul class='detail-li'><li><a href='/c1'>第1话</a></li><li><a href='/c2'>第2话</a></li></ul>"
+        let engine = JSEngine()
+        engine.src = html
+        engine.host.document = HTMLParser.parse(html)
+        let list = engine.evaluate("java.getElements('.detail-li a')") as? [Any]
+        XCTAssertEqual(list?.count, 2)
+        XCTAssertTrue(list?.first is HTMLNode)
+        XCTAssertEqual((list?.first as? HTMLNode)?.attribute("href"), "/c1")
+        XCTAssertTrue(engine.evaluate("java.getElement('.detail-li a')") is HTMLNode)
+
+        var context = RuleContext(content: html)
+        context.evaluateJS = { script, previous, content in
+            if let text = content as? String {
+                engine.src = text
+                engine.host.document = HTMLParser.parse(text)
+            }
+            engine.result = previous
+            return engine.evaluate(script)
+        }
+        let analyzer = AnalyzeRule(context: context)
+        let items = analyzer.listItems("<js>java.getElements('.detail-li a')</js>")
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual((items.first as? HTMLNode)?.attribute("href"), "/c1")
+    }
+
+    // MARK: 求值超时保护
+
+    /// 死循环脚本必须限时返回 nil，引擎毒化后不再占用线程。
+    func testEvaluateTimeoutPoisonsEngine() {
+        let saved = JSEngine.evaluationTimeout
+        JSEngine.evaluationTimeout = 1
+        defer { JSEngine.evaluationTimeout = saved }
+        let engine = JSEngine()
+        let start = Date()
+        XCTAssertNil(engine.evaluate("while(true){}"))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 15)
+        XCTAssertNil(engine.evaluate("1+1"))
+        let fresh = JSEngine()
+        XCTAssertEqual(fresh.evaluate("1+1") as? Int64, 2)
+    }
+
 }

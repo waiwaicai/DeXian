@@ -59,6 +59,12 @@ struct SearchBook: Codable, Hashable, Identifiable {
     var originName: String
     var type: BookType
 
+    /// 搜索 / 发现求值该书时落地的书源变量（@put / java.put）。
+    /// 旧实现只在引擎里留一份共享变量，列表最后一本书的值会覆盖前面所有书，
+    /// 打开第一本书时 @get:{book} 拿到的是最后一本的 id，目录 / 播放地址全算错。
+    /// 这里按书快照，入架时带进 ShelfBook.variable（对齐 Legado book.variable）。
+    var variable: [String: String] = [:]
+
     var displayAuthor: String {
         let value = author.trimmed
         return value.isEmpty ? "佚名" : value
@@ -177,7 +183,7 @@ struct ShelfBook: Codable, Hashable, Identifiable {
         lastReadTime = nil
         addedTime = Date()
         canUpdate = true
-        variable = [:]
+        variable = search.variable
         chapters = []
     }
 

@@ -2493,6 +2493,14 @@ final class SourceEngine {
 
 
 
+        // 发现 / 目录 / 正文走的 POST 体同样要做模板替换（与 search 一致）。
+        if let body = options.body {
+            let resolved = RuleUtil.resolveJSSegments(body) { script in
+                RuleUtil.asString(js.evaluate(script)) ?? ""
+            }
+            options.body = analyzer.interpolate(resolved)
+        }
+
         // 正文页往往比列表页慢（站点要做权限/解锁处理），
 
 
@@ -2716,6 +2724,16 @@ final class SourceEngine {
 
 
 
+
+        // POST 请求体里的 {{key}} / {{page}} / @get:{…} 与地址一样要替换。
+        // 不替换就会把字面模板发出去，服务端按 "{{key}}" 搜索返回空列表，
+        // 界面表现是「这个源搜什么都搜不到」。
+        if let body = finalOptions.body {
+            let resolved = RuleUtil.resolveJSSegments(body) { script in
+                RuleUtil.asString(js.evaluate(script)) ?? ""
+            }
+            finalOptions.body = analyzer.interpolate(resolved)
+        }
 
         let response = try await HTTPClient.shared.request(
 
@@ -3577,7 +3595,8 @@ final class SourceEngine {
 
 
 
-            type: BookType(rawValue: source.type.rawValue) ?? .text
+            type: BookType(rawValue: source.type.rawValue) ?? .text,
+            variable: variables.snapshot
 
 
 
