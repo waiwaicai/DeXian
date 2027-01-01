@@ -50,6 +50,7 @@ final class AppState: ObservableObject {
         sources.flushPendingWrites()
         rss.flushPendingWrites()
         shelf.flushPendingWrites()
+        settings.flushPendingWrites()
     }
 }
 
@@ -187,6 +188,9 @@ final class SettingsStore: ObservableObject {
     /// 正文净化规则（JSON），最高优先级；书源自带的 replaceRegex 仍会生效。
     @Published var purifierRulesJSON: String = "" { didSet { persist() } }
 
+    /// 字号 / 行距等滑块会连续改值，写盘必须合并，不能每一步都同步落盘。
+    private var persistTask: Task<Void, Never>?
+
     init() {
         if SettingsStore.shared == nil { SettingsStore.shared = self }
         if let snapshot = FileStorage.load(Snapshot.self, from: "settings.json") {
@@ -211,8 +215,8 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    private func persist() {
-        let snapshot = Snapshot(
+    private func currentSnapshot() -> Snapshot {
+        Snapshot(
             appearance: appearance,
             fontSize: fontSize,
             lineSpacing: lineSpacing,
@@ -232,7 +236,28 @@ final class SettingsStore: ObservableObject {
             useSystemAppearanceForReader: readerFollowsSystem,
             purifierRulesJSON: purifierRulesJSON
         )
-        FileStorage.save(snapshot, to: "settings.json")
+    }
+
+    private func persist() {
+        persistTask?.cancel()
+        let snapshot = currentSnapshot()
+        persistTask = Task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            await Background.run {
+                FileStorage.save(snapshot, to: "settings.json")
+            }
+        }
+    }
+
+    /// 进入后台前立即落盘，避免 300ms 合并窗口内的最后一次调整丢失。
+    func flushPendingWrites() {
+        persistTask?.cancel()
+        persistTask = nil
+        let snapshot = currentSnapshot()
+        Task.detached(priority: .utility) {
+            FileStorage.save(snapshot, to: "settings.json")
+        }
     }
 
     /// 可选字体族。全部使用 iOS 自带字体，无需内置字体文件，

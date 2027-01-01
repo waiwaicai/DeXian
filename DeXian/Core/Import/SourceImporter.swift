@@ -200,6 +200,36 @@ enum SourceImporter {
         return result
     }
 
+    /// 从阅读 / Legado 分享链接中提取真正的导入内容。
+    ///
+    /// 支持主流scheme：
+    /// - legado://import/bookSource?src=…
+    /// - legado://import/rssSource?src=…
+    /// - legado://import/auto?src=…
+    /// - yuedu://booksource/importonline?src=…
+    /// src 可以是网络地址、Base64 或 JSON 文本；RSS 专用链接会带上类型偏好。
+    static func shareLinkPayload(_ text: String) -> (payload: String, preferRss: Bool)? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowered = trimmed.lowercased()
+        guard lowered.hasPrefix("legado://") || lowered.hasPrefix("yuedu://") else { return nil }
+        let preferRss = lowered.contains("rss") || lowered.contains("subscription")
+
+        if let components = URLComponents(string: trimmed),
+           let src = components.queryItems?.first(where: { $0.name.lowercased() == "src" })?.value,
+           !src.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return (src, preferRss)
+        }
+
+        // 个别分享文本里的 src 未做 URL 编码，URLComponents 会解析失败；
+        // 退化为直接截取 src= 后面的内容，再尝试百分号解码。
+        guard let range = trimmed.range(of: "src=", options: .caseInsensitive) else { return nil }
+        var value = String(trimmed[range.upperBound...])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let decoded = value.removingPercentEncoding { value = decoded }
+        guard !value.isEmpty else { return nil }
+        return (value, preferRss)
+    }
+
     /// 读取本文件（JSON / txt）
     static func importFromFile(_ url: URL, preferRss: Bool = false) -> ImportResult {
         guard let data = try? Data(contentsOf: url) else {

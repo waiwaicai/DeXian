@@ -829,11 +829,14 @@ struct PagedReaderView: View {
 
     /// 重新分页：计算放到后台线程，避免长章卡住主线程
     private func repaginate() async {
+        // 排版设置里拖动字号 / 行距滑块会连续改值。已有正文时先合并短时间内的变化，
+        // 避免每一档都触发整章 TextKit 分页；首次打开（pages 为空）不等待。
+        if !pages.isEmpty {
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard !Task.isCancelled else { return }
+        }
         // 与滚动模式共用同一份格式化结果，两种模式排版才一致
-        let content = ReaderTextFormatting.displayText(
-            viewModel.content, indent: settings.textIndent
-        )
-        guard !content.isEmpty else {
+        guard !viewModel.content.isEmpty else {
             pages = []
             pageIndex = 0
             isPaginating = false
@@ -865,9 +868,12 @@ struct PagedReaderView: View {
         var adjusted = layout
         adjusted.indent = false
 
+        let rawContent = viewModel.content
+        let indent = settings.textIndent
         isPaginating = true
         let result = await Background.run {
-            PageSplitter.paginate(text: content, layout: adjusted)
+            let content = ReaderTextFormatting.displayText(rawContent, indent: indent)
+            return PageSplitter.paginate(text: content, layout: adjusted)
         }
         // 已被新一次分页取代：不要写回旧结果
         guard !Task.isCancelled else { return }

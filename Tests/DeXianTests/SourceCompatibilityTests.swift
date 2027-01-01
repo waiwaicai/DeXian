@@ -184,6 +184,40 @@ final class SourceCompatibilityTests: XCTestCase {
         XCTAssertEqual(result.rssSources.first?.name, "无规则订阅")
     }
 
+    func testShareLinkPayloadSupportsMainstreamSchemes() {
+        let remote = "https://sources.example.com/list.json?group=a&order=1"
+        let encoded = remote.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? remote
+
+        let legado = SourceImporter.shareLinkPayload("legado://import/bookSource?src=\(encoded)")
+        XCTAssertEqual(legado?.payload, remote)
+        XCTAssertEqual(legado?.preferRss, false)
+
+        let yuedu = SourceImporter.shareLinkPayload("yuedu://booksource/importonline?src=\(encoded)")
+        XCTAssertEqual(yuedu?.payload, remote)
+
+        let rss = SourceImporter.shareLinkPayload("legado://import/rssSource?src=\(encoded)")
+        XCTAssertEqual(rss?.preferRss, true)
+
+        XCTAssertNil(SourceImporter.shareLinkPayload(remote))
+    }
+
+    func testShareLinkPayloadDecodesBase64AndRawJSON() {
+        let json = #"{"bookSourceName":"分享源","bookSourceUrl":"https://share.test"}"#
+        let encoded = Data(json.utf8).base64EncodedString()
+            .addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        guard let share = SourceImporter.shareLinkPayload("legado://import/auto?src=\(encoded)") else {
+            XCTFail("应识别 legado 分享链接")
+            return
+        }
+        let result = SourceImporter.parse(text: share.payload)
+        XCTAssertEqual(result.sources.count, 1)
+        XCTAssertEqual(result.sources.first?.name, "分享源")
+
+        // 个别分享文本未对 src 做 URL 编码，也要能截取并解析。
+        let raw = SourceImporter.shareLinkPayload("legado://import/bookSource?src=\(json)")
+        XCTAssertEqual(raw?.payload, json)
+    }
+
     func testAnalyzerSynchronizesJSBaseURL() {
         let js = JSEngine(host: JSEngine.Host())
         _ = SourceEngine.makeAnalyzer(

@@ -51,7 +51,7 @@ struct ImportSourceView: View {
             QRScannerView { value in
                 showScanner = false
                 urlText = value
-                Task { await importFromURL() }
+                Task { await importInput(value, source: "二维码") }
             }
         }
     }
@@ -165,6 +165,7 @@ struct ImportSourceView: View {
                 bullet("网络链接：直接指向 JSON 文件")
                 bullet("分享链接：内含 Base64 编码的书源")
                 bullet("分享文本：粘贴后自动识别其中的 JSON")
+                bullet("分享链接：legado:// / yuedu:// 自动提取 src 内容")
                 bullet("二维码：内容为上述任意形式")
             }
             .cardStyle(padding: Theme.Spacing.md)
@@ -203,32 +204,42 @@ struct ImportSourceView: View {
             finish("剪贴板没有内容", style: .failure)
             return
         }
-        await apply(text: text, source: "剪贴板")
+        await importInput(text, source: "剪贴板")
     }
 
     private func importFromURL() async {
-        let value = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        await importInput(urlText, source: "链接")
+    }
+
+    /// 统一导入入口：链接、分享 scheme、JSON 文本、Base64、分享文本都走这里。
+    private func importInput(_ raw: String, source: String, preferRss: Bool = false) async {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return }
-        isImporting = true
-        defer { isImporting = false }
 
-        // 直接是 JSON 文本
-        if value.hasPrefix("[") || value.hasPrefix("{") {
-            await apply(text: value, source: "文本")
+        // 只解一层分享链接，避免恶意构造的嵌套 scheme 造成递归。
+        let share = SourceImporter.shareLinkPayload(value)
+        let payload = share?.payload ?? value
+        let rssPreference = share?.preferRss ?? preferRss
+        let sourceName = share == nil ? source : "分享链接"
+
+        if payload.hasPrefix("[") || payload.hasPrefix("{") {
+            await apply(text: payload, source: sourceName, preferRss: rssPreference)
             return
         }
 
-        guard let url = URL(string: value), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
-            finish("链接格式不正确", style: .failure)
+        if let url = URL(string: payload), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            isImporting = true
+            defer { isImporting = false }
+            do {
+                let result = try await SourceImporter.importFromURL(payload, preferRss: rssPreference)
+                await handle(result: result, source: sourceName)
+            } catch {
+                finish("下载失败：" + error.localizedDescription, style: .failure)
+            }
             return
         }
 
-        do {
-        let result = try await SourceImporter.importFromURL(value)
-            await handle(result: result, source: "链接")
-        } catch {
-            finish("下载失败：" + error.localizedDescription, style: .failure)
-        }
+        await apply(text: payload, source: sourceName, preferRss: rssPreference)
     }
 
     private func handleFile(_ result: Result<[URL], Error>) {
@@ -248,9 +259,9 @@ struct ImportSourceView: View {
     }
 
     @MainActor
-    private func apply(text: String, source: String) async {
+    private func apply(text: String, source: String, preferRss: Bool = false) async {
         isImporting = true
-        let result = await SourceImporter.parseInBackground(text: text)
+        let result = await SourceImporter.parseInBackground(text: text, preferRss: preferRss)
         isImporting = false
         await handle(result: result, source: source)
     }
