@@ -60,7 +60,7 @@ jobs:
 
       - name: 运行单元测试（不阻断出包）
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 18
         run: |
           set +e
           # 不使用管道：head/grep 提前退出会给上游 SIGPIPE，产生 134/141 假失败
@@ -69,13 +69,23 @@ jobs:
           DEVICE="${DEVICE%% }"
           if [ -z "$DEVICE" ]; then DEVICE="iPhone 16"; fi
           echo "==> 测试机型：$DEVICE"
+          # 看门狗：测试卡死时 15 分钟后强杀 xcodebuild，
+          # 但本步骤继续走完汇总/拷贝，保住 test.log 供事后定位。
           xcodebuild test \
             -project DeXian.xcodeproj \
             -scheme DeXian \
             -configuration Debug \
             -destination "platform=iOS Simulator,name=$DEVICE,OS=latest" \
-            CODE_SIGNING_ALLOWED=NO > /tmp/test.log 2>&1
+            CODE_SIGNING_ALLOWED=NO > /tmp/test.log 2>&1 &
+          XPID=$!
+          tail -n +1 -f /tmp/test.log &
+          TPID=$!
+          ( sleep 900; echo "==> watchdog: 测试超过 900s，强杀 xcodebuild"; kill -9 "$XPID" 2>/dev/null ) &
+          WPID=$!
+          wait "$XPID"
           TEST_RC=$?
+          kill "$TPID" "$WPID" 2>/dev/null
+          sleep 1
           echo "==> xcodebuild test 退出码：$TEST_RC"
 
           # 把关键结果汇总到 Step Summary，方便在运行页直接看到（日志本身是懒加载的）
