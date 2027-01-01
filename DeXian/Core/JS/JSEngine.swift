@@ -245,6 +245,36 @@ final class JSEngine {
         return awaitUserAction(url, title)
     }
 
+    /// 求值线程的数据载体。
+    ///
+    /// 线程闭包只强持有它、不直接捕获引擎：求值结束后线程先把自己对引擎的
+    /// 引用置空再 signal，调用方随后释放引擎就能立刻析构。若闭包直接捕获
+    /// self，线程收尾晚于 signal，调用方释放后引擎还会被线程多拽一会儿 ——
+    /// 单测 testJSEngineIsDeallocatedAfterScope 因此偶发失败，严重时等于
+    /// 每个跑过脚本的引擎都延迟释放甚至泄漏一整个 JSVirtualMachine。
+    private final class EvalWork {
+        var engine: JSEngine?
+        let script: String
+        let resultOverride: JSValue?
+        init(engine: JSEngine, script: String, resultOverride: JSValue?) {
+            self.engine = engine
+            self.script = script
+            self.resultOverride = resultOverride
+        }
+    }
+
+    private final class OutputBox { var value: Any? }
+
+    /// 求值线程入口。静态函数：作用域内不捕获任何引擎残留，返回即释放。
+    private static func runEvaluation(_ work: EvalWork, box: OutputBox, semaphore: DispatchSemaphore) {
+        Thread.current.threadDictionary[evalThreadKey] = true
+        if let engine = work.engine {
+            box.value = engine.evaluateOnQueue(work.script, resultOverride: work.resultOverride)
+        }
+        work.engine = nil
+        semaphore.signal()
+    }
+
     /// 求值脚本。
     ///
     /// `resultOverride` 仅对**本次**求值生效，用于 loginCheckJs ——
@@ -264,14 +294,10 @@ final class JSEngine {
         // 限时等待而不是无限 sync：脚本死循环时调用方必须能拿回控制权。
         // 超时后脚本线程无法强杀（JSC 无中断 API），但引擎被毒化，
         // 后续求值直接返回 nil，不会再排队占线程。
-        final class OutputBox { var value: Any? }
         let box = OutputBox()
         let semaphore = DispatchSemaphore(value: 0)
-        let thread = Thread {
-            Thread.current.threadDictionary[JSEngine.evalThreadKey] = true
-            box.value = self.evaluateOnQueue(script, resultOverride: resultOverride)
-            semaphore.signal()
-        }
+        let work = EvalWork(engine: self, script: script, resultOverride: resultOverride)
+        let thread = Thread { JSEngine.runEvaluation(work, box: box, semaphore: semaphore) }
         thread.stackSize = 512 * 1024
         thread.qualityOfService = .utility
         thread.start()

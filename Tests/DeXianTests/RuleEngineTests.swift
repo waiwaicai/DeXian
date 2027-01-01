@@ -3581,8 +3581,9 @@ final class RssTests: XCTestCase {
     /// 死循环脚本必须限时返回 nil，引擎毒化后不再占用线程。
     ///
     /// 用 3 秒自旋而不是 `while(true)`：JSC 没有中断 API，真正无限的循环会永久
-    /// 占住求值线程 —— CI 的 iOS 模拟器上实测整个测试进程卡死（连后建的新引擎
-    /// 也一起被拖住）。自旋 3 秒足以触发 1 秒超时，之后自行结束释放线程。
+    /// 占住求值线程 —— CI 的 iOS 模拟器上实测该用例会让整个测试进程卡死
+    /// （15 分钟看门狗强杀）。自旋 3 秒足以触发 1 秒超时，之后自行结束释放线程；
+    /// 实测自旋期间新建引擎仍能 1ms 内完成求值，不受影响。
     func testEvaluateTimeoutPoisonsEngine() {
         let saved = JSEngine.evaluationTimeout
         JSEngine.evaluationTimeout = 1
