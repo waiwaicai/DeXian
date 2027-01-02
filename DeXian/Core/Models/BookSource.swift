@@ -524,13 +524,27 @@ struct ExplorePage {
         var categories: [ExploreCategory] = []
         var controls: [ExploreFormItem] = []
         for dict in asDictArray(raw) {
-            let item = ExploreFormItem(dict: dict)
+            var item = ExploreFormItem(dict: dict)
             let hasURL = !(dict.str("url", "link", "href") ?? "").trimmed.isEmpty
             if hasURL {
                 categories.append(ExploreCategory(dict: dict))
-            } else if !item.title.isEmpty {
-                controls.append(item)
+                continue
             }
+            guard !item.title.isEmpty else { continue }
+            // 只有「声明了 type」或者「挂了 action」的条目才是真正的控件。
+            //
+            // 聚合源（光遇聚合 / 番茄书旗 这类）的 discovestyle 会返回一批只有
+            // title 的样式项（热门标签 / 主题 / 角色 / 出版书 …），既没有 url
+            // 也没有 type/action。旧代码给它们套上默认 type=text，十几个假输入框
+            // 把发现页顶爆（用户截图：整屏输入框，不能滚动也回不到来源选择）。
+            // 这种条目既点不动也填不了，直接丢弃，不渲染。
+            let declaredType = dict.str("type", "kind")
+            let hasAction = !(item.action ?? "").trimmed.isEmpty
+            if declaredType == nil && !hasAction { continue }
+            // 没声明 type 但挂了 action 的按按钮处理（可点击），
+            // 而不是默认成文本输入框。
+            if declaredType == nil { item.type = "button" }
+            controls.append(item)
         }
         return ExplorePage(categories: categories, controls: controls)
     }

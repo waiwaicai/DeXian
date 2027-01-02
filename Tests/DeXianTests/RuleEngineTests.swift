@@ -2348,6 +2348,33 @@ final class RssTests: XCTestCase {
         XCTAssertFalse(select?.isButton ?? true)
     }
 
+    /// 只有 title 的样式项不该被当成文本输入框。
+    ///
+    /// 光遇聚合 / 番茄书旗 这类聚合源的 discovestyle 会返回一批只有 title 的
+    /// 样式条目（热门标签 / 主题 / 角色 / 出版书 …），既没有 url 也没有 type。
+    /// 旧解析给它们套上默认 type=text，十几个假输入框把发现页顶出屏幕 ——
+    /// 用户截图：整屏输入框，不能上下滑动，也回不去来源选择。
+    func testExplorePageSkipsTitleOnlyStyleItems() {
+        let raw = """
+        [
+          {"title":"热门标签"},{"title":"主题"},{"title":"角色"},
+          {"title":"字数","type":"select","chars":["不限","完结"],"default":"不限"},
+          {"title":"搜索关键词","type":"text","action":"setVariable('k', infoMap['搜索关键词'])"},
+          {"title":"刷新","action":"java.refreshExplore()"},
+          {"title":"玄幻","url":"/xh"}
+        ]
+        """
+        let page = ExplorePage.parse(raw)
+        XCTAssertEqual(page.categories.count, 1)
+        XCTAssertEqual(page.categories.first?.title, "玄幻")
+        XCTAssertEqual(page.controls.map(\.title), ["字数", "搜索关键词", "刷新"])
+        XCTAssertFalse(page.controls.contains { $0.title == "热门标签" })
+        // 没声明 type 但挂了 action 的按按钮处理，而不是文本输入框
+        XCTAssertEqual(page.controls.first { $0.title == "刷新" }?.type, "button")
+        XCTAssertEqual(page.controls.first { $0.title == "搜索关键词" }?.type, "text")
+        XCTAssertEqual(page.controls.first { $0.title == "字数" }?.type, "select")
+    }
+
     /// 静态 "标题::地址" 文本仍要解析成分类，且走同一套入口
     func testExplorePageParsesColonList() {
         let page = ExplorePage.parse("玄幻::/xuanhuan\n都市::/dushi")

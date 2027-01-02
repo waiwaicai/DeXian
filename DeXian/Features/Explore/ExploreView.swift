@@ -50,7 +50,7 @@ struct ExploreView: View {
     /// 表单型发现源（七猫 · API / 奈飞工厂 / 听小说APP / 吉站漫画 …）的
     /// 下拉框与按钮。这些源的可选分类只有执行脚本才知道，
     /// 所以控件必须能真的驱动一次求值。
-    private var formPanel: some View {
+    private var formContent: some View {
         VStack(spacing: Theme.Spacing.sm) {
             // 文本输入：按钮脚本靠 infoMap['关键字'] 取词，
             // 没有输入框的话「🔍搜索」永远提示「请输入关键字」。
@@ -121,6 +121,21 @@ struct ExploreView: View {
             .frame(height: 34)
         }
         .padding(.bottom, Theme.Spacing.sm)
+    }
+
+    // 「发现」页的控件区。聚合型书源一屏能返回十几个下拉 / 输入框 / 按钮，
+    // 裸 VStack 一超高整页就会被顶出屏幕，上下滑动也无法到达。输入框超过 3 个时收进限高 240 的纵向 ScrollView，
+    // 既保证来源条与书列表始终可见，也让控件可以滑动查看。
+    @ViewBuilder
+    private var formPanel: some View {
+        if viewModel.textControls.count > 3 {
+            ScrollView(.vertical, showsIndicators: true) {
+                formContent
+            }
+            .frame(height: 240)
+        } else {
+            formContent
+        }
     }
 
     // MARK: 书源选择
@@ -322,6 +337,10 @@ final class ExploreViewModel: ObservableObject {
         self.source = source
         selectedSourceId = source.id
         didBootstrap = false
+        // 切源先清掉上一源留下的分类选择，避免新源没有分类时
+        // 还拿着旧源的分类地址去加载或重试。
+        currentCategory = nil
+        selectedCategoryId = nil
         WebAuthPresenter.shared.beginRound()
         await reloadCategories()
         books = []
