@@ -1565,14 +1565,15 @@ final class RssTests: XCTestCase {
         XCTAssertEqual(source?.categories.first?.url, "/satparam.htm")
     }
 
-    func testRssCategoryAnchorIsStripped() {
+    /// 分类地址里的 # 是真实 fragment（SPA 路由 / 站点锚点），必须保留。
+    func testRssCategoryKeepsURLFragment() {
         let dict: [String: Any] = [
             "sourceName": "带锚点",
             "sourceUrl": "https://example.com",
             "sortUrl": "卫星参数::/#google_vignette\n卫星强场::/changqiang/EIRP.htm"
         ]
         let source = RssSource(dict: dict)
-        XCTAssertEqual(source.categories.first?.url, "/")
+        XCTAssertEqual(source.categories.first?.url, "/#google_vignette")
         XCTAssertEqual(source.categories.count, 2)
     }
 
