@@ -2423,6 +2423,36 @@ final class SourceEngine {
 
         var target = urlString
 
+        // 地址里内联的请求选项必须无条件生效：目录 / 正文地址常写成
+
+        // 地址,{"method":"POST","body":"…"}。旧实现只在带 js 键时才解析，
+
+        // 于是 POST 退化成 GET、地址还残留尾随选项，站点直接返回错误页。
+
+        let parsedRule = HTTPClient.parseURLRule(urlString)
+
+        target = parsedRule.url
+
+        if options.method == "GET" { options.method = parsedRule.options.method }
+
+        if options.body == nil { options.body = parsedRule.options.body }
+
+        for (key, value) in parsedRule.options.headers where options.headers[key] == nil {
+
+            options.headers[key] = value
+
+        }
+
+        if options.charset == nil { options.charset = parsedRule.options.charset }
+
+        if options.proxy == nil { options.proxy = parsedRule.options.proxy }
+
+        if options.type == nil { options.type = parsedRule.options.type }
+
+        options.webView = options.webView || parsedRule.options.webView
+
+        options.retry = max(options.retry, parsedRule.options.retry)
+
 
 
 
