@@ -29,6 +29,8 @@ struct RssArticleView: View {
     }
 
     private var shouldUseWebView: Bool {
+        // 条目地址声明了 webView 选项时同样直接渲染网页。
+        if RssEngine.requiresWebView(article.link) { return true }
         guard let sourceId, let source = rss.source(id: sourceId) else { return false }
         return source.needsWebFallback
     }
@@ -39,7 +41,7 @@ struct RssArticleView: View {
 
     var body: some View {
         if shouldUseWebView || forceWebView {
-            RSSWebView(urlString: article.link, html: webHTML, baseUrl: article.link, header: sourceHeader)
+            RSSWebView(urlString: RssEngine.plainURL(article.link), html: webHTML, baseUrl: RssEngine.plainURL(article.link), header: sourceHeader)
                 .ignoresSafeArea(.container, edges: .bottom)
         } else {
         ZStack {
@@ -64,7 +66,7 @@ struct RssArticleView: View {
                                 .font(.themeCallout)
                                 .foregroundStyle(Theme.ColorToken.textSecondary)
                             Button {
-                                if let url = URL(string: article.link) { openURL(url) }
+                                if let url = URL(string: RssEngine.plainURL(article.link)) { openURL(url) }
                             } label: {
                                 Text("用浏览器打开原文")
                             }
@@ -85,7 +87,7 @@ struct RssArticleView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {
-                    if let url = URL(string: article.link) { openURL(url) }
+                    if let url = URL(string: RssEngine.plainURL(article.link)) { openURL(url) }
                 } label: {
                     Image(systemName: "safari")
                 }
@@ -201,7 +203,7 @@ struct RssArticleView: View {
                 webHTML = html
                 forceWebView = true
             } else {
-                blocks = RssContentRenderer.render(html: html, baseUrl: article.link)
+                blocks = RssContentRenderer.render(html: html, baseUrl: RssEngine.plainURL(article.link))
                 if blocks.isEmpty { forceWebView = true }
             }
             state = .loaded

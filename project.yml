@@ -54,6 +54,14 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIUserInterfaceStyle: Automatic
         ITSAppUsesNonExemptEncryption: false
+        # 一键导入：外部（浏览器 / 源站「一键导入」按钮）通过自定义 scheme 唤起 App。
+        # legado:// / yuedu:// 与阅读系分享链接保持一致，dexian:// 为应用自有 scheme。
+        CFBundleURLTypes:
+          - CFBundleURLName: com.dexian.reader.share
+            CFBundleURLSchemes:
+              - dexian
+              - legado
+              - yuedu
         UIBackgroundModes:
           - audio
         NSCameraUsageDescription: 用于扫描书源分享二维码

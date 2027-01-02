@@ -201,6 +201,20 @@ final class SourceCompatibilityTests: XCTestCase {
         XCTAssertNil(SourceImporter.shareLinkPayload(remote))
     }
 
+    /// dexian 自有 scheme 也要能一键导入；src 里带 /rss/ 路径不能影响类型判定。
+    func testShareLinkPayloadAcceptsDexianSchemeAndIgnoresSrcPath() {
+        let remote = "https://sources.example.com/yuedu/rss/booklist.json"
+        let encoded = remote.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? remote
+        guard let share = SourceImporter.shareLinkPayload("dexian://import/bookSource?src=\(encoded)") else {
+            XCTFail("应识别 dexian 分享链接")
+            return
+        }
+        XCTAssertEqual(share.payload, remote)
+        XCTAssertEqual(share.preferRss, false)
+
+        let rss = SourceImporter.shareLinkPayload("yuedu://rsssource/importonline?src=\(encoded)")
+        XCTAssertEqual(rss?.preferRss, true)
+    }
     func testShareLinkPayloadDecodesBase64AndRawJSON() {
         let json = #"{"bookSourceName":"分享源","bookSourceUrl":"https://share.test"}"#
         let encoded = Data(json.utf8).base64EncodedString()

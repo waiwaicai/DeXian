@@ -23,14 +23,31 @@ final class RssViewModel: ObservableObject {
     func select(source: RssSource) async {
         selectedSourceId = source.id
         sourceName = source.name
-        categories = source.categories
+        let engine = RssEngine(source: source)
+        self.engine = engine
+        // 分类可能来自脚本型 sortUrl（@js: / <js> 动态返回），而且脚本里常常要联网
+        // （黄果短剧 Reload 远程 sortUrl.js、橙果短剧读 source.get('line')…）。
+        // 在 MainActor 上同步跑会把整个界面卡住，切源时先卡几百毫秒到几秒；
+        // 放到后台求值，拿到结果再回主线程更新 @Published 状态。
+        let resolvedCategories = await Background.run { engine.resolveCategories() }
+        categories = resolvedCategories.isEmpty ? source.categories : resolvedCategories
         selectedCategoryId = nil
-        engine = RssEngine(source: source)
-        currentListURL = RssSource.resolvedListURL(category: nil, source: source)
+        // 默认进入第一个分类，而不是 sourceUrl 首页：
+        // 首页常常不是文章列表（或被 JS 网关拦住）；
+        // 另一些源把 sourceUrl 当名称写（如“长佩书单”“Lofter”），拿它当请求地址必失败。
+        if let first = categories.first {
+            selectedCategoryId = first.id
+            currentListURL = RssSource.resolvedListURL(category: first, source: source)
+        } else {
+            currentListURL = RssSource.resolvedListURL(category: nil, source: source)
+        }
         if source.needsWebFallback {
+            // 入口地址可能是模板 / 脚本（源仓库的 http@js:eval(cache…) 等），
+            // 求值后再交给 WebView，否则拿到 "http@js:…" 直接 unsupported URL。
+            let entry = await Background.run { engine.resolvedSourceURL() }
             articles = [RssArticle(
                 title: "打开订阅网页",
-                link: source.url,
+                link: entry.isEmpty ? source.url : entry,
                 pubDate: "",
                 summary: source.comment,
                 imageUrl: source.icon,
@@ -80,6 +97,24 @@ final class RssViewModel: ObservableObject {
         } else {
             urlTemplate = currentListURL
             page = loadedPage + 1
+        }
+
+        // 地址自带 {"webView":true}：这类页面必须用 WebView 打开，
+        // 直接请求只会拿到空壳页。给出一个网页入口，而不是报错或空列表。
+        if RssEngine.requiresWebView(urlTemplate) {
+            let entry = RssEngine.plainURL(urlTemplate)
+            articles = [RssArticle(
+                title: "打开订阅网页",
+                link: entry,
+                pubDate: "",
+                summary: engine.source.comment,
+                imageUrl: engine.source.icon,
+                origin: engine.source.id,
+                originName: engine.source.name
+            )]
+            loadedPage = 1
+            nextPageURL = nil
+            return
         }
 
         do {

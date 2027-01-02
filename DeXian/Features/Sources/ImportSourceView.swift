@@ -5,6 +5,9 @@ import AudioToolbox
 
 /// 书源导入：本地文件 / 剪贴板 / 网络链接 / 二维码
 struct ImportSourceView: View {
+    /// 由系统分享链接（legado:// / yuedu://）自动带入的原始链接；nil 表示用户手动进入导入页。
+    var incomingLink: String? = nil
+
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var sources: SourceStore
     @EnvironmentObject private var rss: RssStore
@@ -53,6 +56,12 @@ struct ImportSourceView: View {
                 urlText = value
                 Task { await importInput(value, source: "二维码") }
             }
+        }
+
+        .task(id: incomingLink) {
+            guard let link = incomingLink, urlText.isEmpty else { return }
+            urlText = link
+            await importInput(link, source: "分享链接")
         }
     }
 

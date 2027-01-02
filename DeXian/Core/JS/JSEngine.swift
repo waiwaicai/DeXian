@@ -110,6 +110,24 @@ final class JSEngine {
     var loginHeader: String?
     var loginInfo: [String: String] = [:]
     var cache: [String: String] = [:]
+    /// 跨引擎共享的脚本缓存（对齐 Legado 的 CacheManager）。
+    ///
+    /// cache.put / get、putMemory / getFromMemory 在 Legado 里是进程级全局缓存：
+    /// header 脚本里 cache.putMemory('yckdm', ...) 存下的脚本，下一次新建
+    /// JSEngine 去求值 sourceUrl / sortUrl 时仍要能取到。旧实现把 cache 做成
+    /// 引擎实例字段，引擎一换缓存即空 —— 靠缓存传递地址的高级源必然打不开。
+    private static let sharedCacheLock = NSLock()
+    private static var sharedCache: [String: String] = [:]
+
+    static func cachedValue(_ name: String) -> String {
+        sharedCacheLock.lock(); defer { sharedCacheLock.unlock() }
+        return sharedCache[name] ?? ""
+    }
+
+    static func storeCachedValue(_ name: String, _ value: String?) {
+        sharedCacheLock.lock(); defer { sharedCacheLock.unlock() }
+        if let value, !value.isEmpty { sharedCache[name] = value } else { sharedCache.removeValue(forKey: name) }
+    }
 
     var host: Host
     var key: String = ""
@@ -614,6 +632,14 @@ final class JSEngine {
         RuleUtil.asString(evaluate(script)) ?? ""
     }
 
+    /// 带初始 result 的求值：用于「地址@js:脚本」这种 URL 模板，
+    /// 脚本里的 result 是 @js: 前面的那段地址文本。
+    func evaluateString(_ script: String, result: String?) -> String {
+        guard let result else { return evaluateString(script) }
+        guard let context else { return "" }
+        return RuleUtil.asString(evaluate(script, resultOverride: JSValue(object: result, in: context))) ?? ""
+    }
+
     /// 把规则求值器的「当前内容」转成 JS 全局 `src` 的字符串形态。
     ///
     /// 对齐 Legado：`bindings["src"] = content`，即**原样**把分析器的 content
@@ -661,11 +687,43 @@ final class JSEngine {
         host.variables[name] = value
     }
 
-    /// 注入 jsLib（支持代码片段；URL 形式在当前版本忽略）
+    /// 注入 jsLib。
+    ///
+    /// 两种形态：
+    /// - 普通 JS 代码片段（Legado 标准写法）直接求值；
+    /// - 「远程库映射」：JSON 对象 { "库名": "https://…/lib.js" }（yck2026 上
+    ///   「黄果短剧」「秀人集v26」等源的 jsLib 就是这种写法，配合 Reload() / Get()
+    ///   使用）。旧实现见 { 就跳过 —— 这些源的 sortUrl / ruleArticles 全是未定义
+    ///   函数，整源打不开，表现就是「list-empty / unsupported URL」。
     func loadJsLib(_ jsLib: String) {
         let trimmed = jsLib.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("{") else { return }
+        guard !trimmed.isEmpty else { return }
+        if trimmed.hasPrefix("{") {
+            if let map = trimmed.jsonObject as? [String: Any], !map.isEmpty {
+                var urls: [String] = []
+                for (_, value) in map {
+                    if let url = value as? String, url.lowercased().hasPrefix("http") { urls.append(url) }
+                }
+                // 全部值都是 http 地址才认定是远程库映射；否则仍按 JS 代码处理
+                if urls.count == map.count {
+                    for url in urls { loadRemoteLibrary(url) }
+                    return
+                }
+            }
+        }
         _ = evaluate(trimmed)
+    }
+
+    private func loadRemoteLibrary(_ url: String) {
+        let key = "dxlib:" + url
+        var code = JSEngine.cachedValue(key)
+        if code.isEmpty {
+            let response = connect(url: url, header: nil, method: nil, body: nil)
+            code = response.objectForKeyedSubscript("__text")?.toString() ?? ""
+            if !code.isEmpty { JSEngine.storeCachedValue(key, code) }
+        }
+        guard !code.isEmpty else { return }
+        _ = evaluate(code)
     }
 
     /// 重建全局 infoMap。
@@ -717,6 +775,11 @@ final class JSEngine {
         installCompatJava()
         JSRuntimeBootstrap.install(into: context)
         _ = context.evaluateScript("var console = { log: function(){ java.log(Array.prototype.join.call(arguments,' ')) } };")
+        // Legado 的 StrResponse.url 是字符串属性，但不少脚本按 Java 风格写成
+        // result.url()。这里返回一个既可调用、又能被 String()/模板字符串
+        // 隐式转成 URL 文本的函数对象，两种写法都兼容（如 loginCheckJs 与
+        // 蜜橘视频 MJG_connRaw：它先看 typeof r.url === 'function'，再取字符串）。
+        _ = context.evaluateScript("function __dxUrlFn(u){ var f = function(){ return u; }; f.toString = function(){ return u; }; f.valueOf = function(){ return u; }; return f; }")
     }
 
     private func setupJava(_ context: JSContext) {
@@ -1560,37 +1623,37 @@ final class JSEngine {
     private func setupCache(_ context: JSContext) {
         let cacheObject = JSEngine.newObject(in: context)
 
-        let get: @convention(block) (String) -> String = { [weak self] name in self?.cache[name] ?? "" }
+        let get: @convention(block) (String) -> String = { name in JSEngine.cachedValue(name) }
         cacheObject.setObject(get, forKeyedSubscript: "get" as NSString)
 
-        let put: @convention(block) (String, JSValue, JSValue) -> Void = { [weak self] name, value, _ in
-            self?.cache[name] = JSEngine.stringFrom(value)
+        let put: @convention(block) (String, JSValue, JSValue) -> Void = { name, value, _ in
+            JSEngine.storeCachedValue(name, JSEngine.stringFrom(value))
         }
         cacheObject.setObject(put, forKeyedSubscript: "put" as NSString)
 
-        let delete: @convention(block) (String) -> Void = { [weak self] name in
-            self?.cache.removeValue(forKey: name)
+        let delete: @convention(block) (String) -> Void = { name in
+            JSEngine.storeCachedValue(name, nil)
         }
         cacheObject.setObject(delete, forKeyedSubscript: "delete" as NSString)
 
-        let getFile: @convention(block) (String) -> String = { [weak self] name in self?.cache[name] ?? "" }
+        let getFile: @convention(block) (String) -> String = { name in JSEngine.cachedValue(name) }
         cacheObject.setObject(getFile, forKeyedSubscript: "getFile" as NSString)
 
-        let putFile: @convention(block) (String, JSValue, JSValue) -> Void = { [weak self] name, value, _ in
-            self?.cache[name] = JSEngine.stringFrom(value)
+        let putFile: @convention(block) (String, JSValue, JSValue) -> Void = { name, value, _ in
+            JSEngine.storeCachedValue(name, JSEngine.stringFrom(value))
         }
         cacheObject.setObject(putFile, forKeyedSubscript: "putFile" as NSString)
 
-        let putMemory: @convention(block) (String, JSValue) -> Void = { [weak self] name, value in
-            self?.cache[name] = JSEngine.stringFrom(value)
+        let putMemory: @convention(block) (String, JSValue) -> Void = { name, value in
+            JSEngine.storeCachedValue(name, JSEngine.stringFrom(value))
         }
         cacheObject.setObject(putMemory, forKeyedSubscript: "putMemory" as NSString)
 
-        let getFromMemory: @convention(block) (String) -> String = { [weak self] name in self?.cache[name] ?? "" }
+        let getFromMemory: @convention(block) (String) -> String = { name in JSEngine.cachedValue(name) }
         cacheObject.setObject(getFromMemory, forKeyedSubscript: "getFromMemory" as NSString)
 
-        let deleteMemory: @convention(block) (String) -> Void = { [weak self] name in
-            self?.cache.removeValue(forKey: name)
+        let deleteMemory: @convention(block) (String) -> Void = { name in
+            JSEngine.storeCachedValue(name, nil)
         }
         cacheObject.setObject(deleteMemory, forKeyedSubscript: "deleteMemory" as NSString)
 
@@ -1642,7 +1705,14 @@ final class JSEngine {
             object.setObject("", forKeyedSubscript: "body" as NSString)
             object.setObject("", forKeyedSubscript: "__text" as NSString)
             object.setObject(0, forKeyedSubscript: "code" as NSString)
+            let urlFactory = context.objectForKeyedSubscript("__dxUrlFn")
+            if let urlFactory, !urlFactory.isUndefined, !urlFactory.isNull {
+                let urlValue = urlFactory.call(withArguments: [resolvedURL]) ?? JSValue()
+                object.setObject(urlValue, forKeyedSubscript: "url" as NSString)
+            }
+            object.setObject(resolvedURL, forKeyedSubscript: "finalUrl" as NSString)
             return object
+
         }
     }
 
@@ -1652,6 +1722,15 @@ final class JSEngine {
         let headerMap = response.headers
         let statusCode = response.statusCode
         let finalURL = response.finalURL?.absoluteString ?? ""
+        // 302 之后脚本要靠最终地址识别落地域名、拼相对链接。旧实现只在
+        // raw().request().url() 里给，直接读 result.url / result.url() 的源
+        // 拿不到 —— 蜜橘视频的 PoW 跳转因此一直打在旧域名上，列表恒为空。
+        let urlFactory = context.objectForKeyedSubscript("__dxUrlFn")
+        if let urlFactory, !urlFactory.isUndefined, !urlFactory.isNull {
+            let urlValue = urlFactory.call(withArguments: [finalURL]) ?? JSValue()
+            object.setObject(urlValue, forKeyedSubscript: "url" as NSString)
+        }
+        object.setObject(finalURL, forKeyedSubscript: "finalUrl" as NSString)
 
         let body: @convention(block) () -> String = { text }
         object.setObject(body, forKeyedSubscript: "body" as NSString)

@@ -88,7 +88,9 @@ final class HTTPClient {
             base: base
         )
         let client = options.resourceTimeout > 30 ? importSession : session
-        let (data, response) = try await client.data(for: request)
+        let taskDelegate = sourceKey.map { HTTPRedirectDelegate(sourceKey: $0) }
+        defer { _ = taskDelegate }
+        let (data, response) = try await client.data(for: request, delegate: taskDelegate)
         try Self.checkDeclaredSize(response)
         guard data.count <= Self.maxResponseBytes else {
             throw NetworkError.responseTooLarge(data.count)
@@ -220,7 +222,9 @@ final class HTTPClient {
             defaultHeaders: [:],
             base: base
         )
-        let (data, response) = try await session.data(for: request)
+        let taskDelegate = sourceKey.map { HTTPRedirectDelegate(sourceKey: $0) }
+        defer { _ = taskDelegate }
+        let (data, response) = try await session.data(for: request, delegate: taskDelegate)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw NetworkError.invalidResponse
         }
@@ -287,6 +291,7 @@ final class HTTPClient {
                 box.set(.failure(error))
             }
         }
+        task.taskDescription = sourceKey ?? ""
         task.resume()
 
         // 请求本身已有 30s 级超时；这里再兜一层，保证任何情况下都不会永久卡住。
@@ -532,6 +537,18 @@ final class HTTPClient {
         if let webView = dictionary.firstValue(["webView", "webview"]) { options.webView = RuleUtil.asBool(webView) }
         if let retry = dictionary.int("retry") { options.retry = retry }
         if let type = dictionary.str("type") { options.type = type }
+        // Legado 的 {"timeout":15000} 单位是毫秒；旧实现完全忽略它，所有请求都按默认 30s。
+        // 高级订阅源（如蜜橘视频的 PoW 跳转）会显式传 timeout，按其意图收紧，
+        // 避免一个慢站点把整轮抓取拖到几十秒。
+        if let rawTimeout = dictionary.firstValue(["timeout"]) {
+            let milliseconds = (rawTimeout as? NSNumber)?.doubleValue
+                ?? Double(RuleUtil.asString(rawTimeout) ?? "") ?? 0
+            if milliseconds > 0 {
+                let seconds = milliseconds > 1000 ? milliseconds / 1000 : milliseconds
+                options.timeout = max(1, min(seconds, 120))
+                options.resourceTimeout = options.timeout
+            }
+        }
         return options
     }
 
@@ -615,6 +632,39 @@ enum BrowserUserAgent {
 }
 
 /// 重定向时保留关键请求头
+/// 重定向时保留关键请求头，并让「302 响应里下发的 Cookie」真正生效。
+///
+/// HTTPClient 刻意关闭了系统 Cookie 存储（httpShouldSetCookies=false /
+/// httpCookieAcceptPolicy=.never），Cookie 全由 CookieJar 按书源隔离管理。
+/// 但 URLSession 自动跟随重定向时不会经过 decode()，中间响应的 Set-Cookie
+/// 于是被丢掉。蜜橘视频这类「PoW 跳转页」站点先 302 下发校验 Cookie，再要求
+/// 带着它重新请求；Cookie 丢了一直卡在跳转页，列表一条也解析不出来。
+/// 这里在重定向回调里补上「落 Cookie」与「带 Cookie」两步。
+enum HTTPRedirectPolicy {
+    static func adjustedRequest(
+        originalRequest: URLRequest?,
+        response: HTTPURLResponse,
+        proposed: URLRequest,
+        sourceKey: String?
+    ) -> URLRequest {
+        var modified = proposed
+        if modified.value(forHTTPHeaderField: "User-Agent") == nil,
+           let original = originalRequest?.value(forHTTPHeaderField: "User-Agent") {
+            modified.setValue(original, forHTTPHeaderField: "User-Agent")
+        }
+        if modified.value(forHTTPHeaderField: "Referer") == nil,
+           let original = originalRequest?.value(forHTTPHeaderField: "Referer") {
+            modified.setValue(original, forHTTPHeaderField: "Referer")
+        }
+        guard let sourceKey, !sourceKey.isEmpty else { return modified }
+        CookieJar.shared.store(response: response, sourceKey: sourceKey)
+        if let url = modified.url, let cookie = CookieJar.shared.cookieHeader(for: sourceKey, url: url) {
+            modified.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
+        return modified
+    }
+}
+
 final class HTTPClientDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession,
@@ -623,15 +673,37 @@ final class HTTPClientDelegate: NSObject, URLSessionTaskDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        var modified = request
-        if modified.value(forHTTPHeaderField: "User-Agent") == nil,
-           let original = task.originalRequest?.value(forHTTPHeaderField: "User-Agent") {
-            modified.setValue(original, forHTTPHeaderField: "User-Agent")
-        }
-        if modified.value(forHTTPHeaderField: "Referer") == nil,
-           let original = task.originalRequest?.value(forHTTPHeaderField: "Referer") {
-            modified.setValue(original, forHTTPHeaderField: "Referer")
-        }
-        completionHandler(modified)
+        let key = task.taskDescription.flatMap { $0.isEmpty ? nil : $0 }
+        completionHandler(HTTPRedirectPolicy.adjustedRequest(
+            originalRequest: task.originalRequest,
+            response: response,
+            proposed: request,
+            sourceKey: key
+        ))
+    }
+}
+
+/// 单次异步请求专用的重定向委托：把 sourceKey 随任务带走，
+/// 这样异步 data(for:delegate:) 也能在 302 时读写对应的 CookieJar。
+final class HTTPRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    private let sourceKey: String
+
+    init(sourceKey: String) {
+        self.sourceKey = sourceKey
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(HTTPRedirectPolicy.adjustedRequest(
+            originalRequest: task.originalRequest,
+            response: response,
+            proposed: request,
+            sourceKey: sourceKey
+        ))
     }
 }

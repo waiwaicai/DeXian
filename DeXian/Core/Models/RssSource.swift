@@ -80,7 +80,7 @@ struct RssSource: Codable, Hashable, Identifiable {
         id = dict.str("sourceKey", "key", "id", "sourceId") ?? (nameValue + "|" + urlValue).stableHash
 
         name = nameValue
-        url = urlValue.trimmed
+        url = Self.stripURLAnnotation(urlValue)
         icon = dict.str("sourceIcon", "icon", "iconUrl") ?? ""
         group = dict.str("sourceGroup", "group") ?? ""
         comment = dict.str("sourceComment", "comment", "desc") ?? ""
@@ -113,7 +113,7 @@ struct RssSource: Codable, Hashable, Identifiable {
         contentBlacklist = dict.str("contentBlacklist") ?? ""
 
         sortUrl = dict.str("sortUrl") ?? ""
-        searchUrl = dict.str("searchUrl") ?? ""
+        searchUrl = Self.stripURLAnnotation(dict.str("searchUrl") ?? "")
 
         ruleArticles = dict.str("ruleArticles") ?? ""
         ruleNextPage = dict.str("ruleNextPage") ?? ""
@@ -177,18 +177,58 @@ struct RssSource: Codable, Hashable, Identifiable {
         return ruleArticles.trimmed.isEmpty && ruleContent.trimmed.isEmpty
     }
 
-    /// 解析 sortUrl 里的 "名称::相对地址" 列表
-    var categories: [RssCategory] {
+    /// 解析 sortUrl 里的分类列表（静态 "名称::地址" 文本或 JSON 数组）
+    var categories: [RssCategory] { RssSource.parseCategories(sortUrl) }
+
+    /// 把 sortUrl 的求值结果解析成分类列表。
+    ///
+    /// 兼容两种常见返回：
+    /// - 每行 "名称::地址"（Legado 经典 sortUrl 文本）
+    /// - JSON 数组 [{"title":"名称","url":"地址"}]（脚本型 sortUrl 常见）
+    static func parseCategories(_ text: String) -> [RssCategory] {
         var items: [RssCategory] = []
         var seen = Set<String>()
-        for line in sortUrl.components(separatedBy: .newlines) {
+        let trimmed = text.trimmed
+        guard !trimmed.isEmpty else { return [] }
+        if trimmed.hasPrefix("[") || trimmed.hasPrefix("{") {
+            var rawItems: [Any] = []
+            if let array = trimmed.jsonObject as? [Any] {
+                rawItems = array
+            } else if let dict = trimmed.jsonObject as? [String: Any] {
+                for (key, value) in dict {
+                    if let link = value as? String {
+                        rawItems.append(["title": key, "url": link])
+                    } else if let obj = value as? [String: Any] {
+                        var copy = obj
+                        if copy["title"] == nil && copy["name"] == nil { copy["title"] = key }
+                        rawItems.append(copy)
+                    }
+                }
+            }
+            for raw in rawItems {
+                guard let dict = raw as? [String: Any] else { continue }
+                let title = (dict.str("title", "name", "text") ?? "").trimmed
+                let link = (dict.str("url", "link", "href") ?? "").trimmed
+                guard !title.isEmpty else { continue }
+                let key = title + "|" + link
+                if seen.contains(key) { continue }
+                seen.insert(key)
+                items.append(RssCategory(title: title, url: link))
+            }
+            if !items.isEmpty { return items }
+        }
+        for line in trimmed.components(separatedBy: .newlines) {
             let value = line.trimmed
             guard !value.isEmpty, value.contains("::") else { continue }
             let parts = value.components(separatedBy: "::")
             let title = parts[0].trimmed
             var link = parts.count > 1 ? parts[1].trimmed : ""
-            // 有些源在地址后跟了 #锚点 注释
-            if let hash = link.firstIndex(of: "#") { link = String(link[..<hash]) }
+            // 只剥离 ##注释，单个 # 必须保留：分类地址里的 # 往往是真实内容 ——
+            // SPA 路由（https://mu-jie.cc/musicBox/#/）、svg 模板里的颜色值、
+            // 以及「小宝库」这类把多个站点用 ★ 串起来的复合地址。
+            // 旧实现在第一个 # 处截断，21 条分类地址被截坏：复合地址只剩半截，
+            // 列表脚本 match(/【(.*?)】/) 拿到 null 直接抛异常，整页列表为空。
+            if let mark = link.range(of: "##") { link = String(link[..<mark.lowerBound]) }
             link = link.trimmed
             guard !title.isEmpty else { continue }
             let key = title + "|" + link
@@ -199,9 +239,26 @@ struct RssSource: Codable, Hashable, Identifiable {
         return items
     }
 
+    /// sourceUrl / searchUrl 允许 ##注释 后缀（例：https://a.com##平静）。
+    /// 不剥离就会把注释当成 fragment 带进请求，站点按未知路径处理，
+    /// 列表页拿回来的是跳转页或首页，规则一条也匹配不上。
+    /// 脚本型地址（@js: / <js>）里的 ## 是正则替换语法，必须原样保留。
+    static func stripURLAnnotation(_ value: String) -> String {
+        let raw = value.trimmed
+        let lowered = raw.lowercased()
+        if lowered.contains("@js:") || lowered.contains("<js>") { return raw }
+        guard let range = raw.range(of: "##") else { return raw }
+        return String(raw[..<range.lowerBound]).trimmed
+    }
     /// 列表地址：单条分类为空时回落到订阅源主页
     static func resolvedListURL(category: RssCategory?, source: RssSource) -> String {
         guard let category, !category.url.trimmed.isEmpty else { return source.url.trimmed }
-        return RuleUtil.absoluteURL(category.url, base: source.url)
+        let raw = category.url.trimmed
+        // 含 {{...}} / JS 片段的地址要留到求值后才能知道真实地址，
+        // 提前按相对路径拼 base 会把模板拼坏（例：{{source.get('line')}}/browse）。
+        if raw.contains("{{") || raw.contains("<js>") || raw.contains("<JS>") || raw.contains("@js:") {
+            return raw
+        }
+        return RuleUtil.absoluteURL(raw, base: source.url)
     }
 }

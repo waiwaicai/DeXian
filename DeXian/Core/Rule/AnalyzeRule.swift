@@ -1022,8 +1022,61 @@ final class AnalyzeRule {
 
 
 
+        // 链式段里的「裸 CSS 选择器」必须继续当选择器用。
+        //
+        // Legado 的语序是「除最后一段外都是选择器」，默认规则就是 CSS：
+        //     ul@li                    -> 每个 ul 下的 li
+        //     .image-container@.c_row  -> 容器里的每一行
+        //     class.item@a@href        -> 条目里 a 的 href
+        // 旧实现只认 class./tag./@css: 这些显式记号，裸选择器一律落到
+        // extractField 当属性名取；属性取不到就退回节点文本，于是
+        // ul@li 得到的是整个 ul 的纯文本（1 条），而不是 32 个 li。
+        // 表现是「图集 / 社区 / 短剧源列表只有一条，或者一条也没有」。
+        if let selected = chainedSelection(text, from: value, elements: elements), !selected.isEmpty {
+            return .nodes(selected)
+        }
+
         return extractField(text, from: value)
     }
+
+    /// 把链式段当选择器，在当前节点集合上逐个求值并合并结果。
+    ///
+    /// 返回 nil 表示「这一段不是选择器」，交回 extractField 按属性/文本处理。
+    /// 判定顺序刻意让属性优先：a@title / img@alt 取的是属性，
+    /// 不能因为 HTML 里恰好也有 title 标签就当成标签选择器。
+    private func chainedSelection(_ segment: String, from value: RuleValue, elements: Bool) -> [HTMLNode]? {
+        guard case .nodes(let nodes) = value, !nodes.isEmpty else { return nil }
+        let lowered = segment.lowercased()
+        if ["text", "owntext", "textnodes", "html", "outerhtml", "all"].contains(lowered) { return nil }
+        if lowered.hasPrefix("attr:") { return nil }
+        let looksLikeSelector = segment.contains { ".#[]>:+~ *,(".contains($0) }
+        if !looksLikeSelector {
+            if nodes.contains(where: { !($0.attribute(segment) ?? "").isEmpty }) { return nil }
+            if !elements && !Self.htmlTagNames.contains(lowered) { return nil }
+        }
+        var combined: [HTMLNode] = []
+        var seen = Set<ObjectIdentifier>()
+        for node in nodes {
+            for found in CSSSelector.select(segment, in: node) {
+                if seen.insert(found.elementID).inserted { combined.append(found) }
+            }
+        }
+        return combined
+    }
+
+    /// HTML 标签名：用于区分「裸标签选择器」与「属性名」。
+    private static let htmlTagNames: Set<String> = [
+        "a", "abbr", "address", "area", "article", "aside", "audio", "b", "base", "bdi", "bdo",
+        "blockquote", "body", "br", "button", "canvas", "caption", "cite", "code", "col", "colgroup",
+        "data", "datalist", "dd", "del", "details", "dfn", "dialog", "div", "dl", "dt", "em", "embed",
+        "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6",
+        "head", "header", "hgroup", "hr", "html", "i", "iframe", "img", "input", "ins", "kbd", "label",
+        "legend", "li", "link", "main", "map", "mark", "menu", "meta", "meter", "nav", "noscript",
+        "object", "ol", "optgroup", "option", "output", "p", "param", "picture", "pre", "progress",
+        "q", "rp", "rt", "ruby", "s", "samp", "script", "section", "select", "slot", "small", "source",
+        "span", "strong", "style", "sub", "summary", "sup", "table", "tbody", "td", "template",
+        "textarea", "tfoot", "th", "thead", "time", "title", "tr", "track", "u", "ul", "var", "video", "wbr"
+    ]
 
     /// 字段规则里的 JS 拿字符串；列表规则里只有节点选择结果保持元素，
     /// JSON 数组 / 字符串列表仍给字符串。这样能同时兼容

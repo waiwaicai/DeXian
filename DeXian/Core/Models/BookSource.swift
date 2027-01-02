@@ -496,6 +496,16 @@ struct ExplorePage {
 
     var isEmpty: Bool { categories.isEmpty && controls.isEmpty }
 
+    /// Legado 的 {\\{...}} 动作型 URL：去掉外层转义花括号，返回其中 JS 脚本。
+    ///
+    /// 这类 url 不是请求地址，点击后由宿主执行脚本（打开登录页 / 弹提示等）。
+    static func actionScript(fromURL url: String) -> String? {
+        let text = url.trimmed
+        guard text.hasPrefix("{\\{"), text.hasSuffix("}}") else { return nil }
+        let script = String(text.dropFirst(3).dropLast(2)).trimmed
+        return script.isEmpty ? nil : script
+    }
+
     /// 从 exploreUrl 求值出来的原始值（JSON 数组 / "标题::地址" 文本 / 单条地址）。
     static func parse(_ raw: Any?) -> ExplorePage {
         // "标题::地址" 逐行：Legado 的历史写法，没有 JSON 结构
@@ -525,7 +535,20 @@ struct ExplorePage {
         var controls: [ExploreFormItem] = []
         for dict in asDictArray(raw) {
             var item = ExploreFormItem(dict: dict)
-            let hasURL = !(dict.str("url", "link", "href") ?? "").trimmed.isEmpty
+            let rawURL = (dict.str("url", "link", "href") ?? "").trimmed
+            // 动作型链接：聚合源（光遇聚合 / 番茄书旗 …）会把登录等入口写成
+            // {\{java.startBrowser(...);}}（花括号转义，Legado 约定：点击执行脚本，
+            // 不是请求地址）。旧解析把它当分类，而发现页默认自动选中第一个分类，
+            // 一进来就请求这条“地址”，得到「加载失败 · 地址为空」。
+            // 这里转成按钮控件，action 存去掉外壳后的脚本，由 perform(control:) 执行。
+            if let script = Self.actionScript(fromURL: rawURL) {
+                guard !item.title.isEmpty else { continue }
+                item.type = "button"
+                if (item.action ?? "").trimmed.isEmpty { item.action = script }
+                controls.append(item)
+                continue
+            }
+            let hasURL = !rawURL.isEmpty
             if hasURL {
                 categories.append(ExploreCategory(dict: dict))
                 continue

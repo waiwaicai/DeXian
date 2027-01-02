@@ -239,35 +239,54 @@ enum RuleUtil {
     /// JS 段先执行，其返回值与后面的静态片段拼接成最终地址；
     /// 片段里的 `@result` 是上一段结果的占位符。
     /// 只有 `@js:` 前缀（没有闭合标签）时，整条规则都当作脚本。
-    static func resolveJSSegments(_ rule: String, evaluate: (String) -> String) -> String {
-        guard rule.contains("<js>") || rule.contains("<JS>") || rule.contains("@js:") else { return rule }
+    static func resolveJSSegments(_ rule: String, evaluate: (String, String?) -> String) -> String {
+        guard rule.contains("<js>") || rule.contains("<JS>") || rule.lowercased().contains("@js:") else { return rule }
         let text = rule
         // 裸 @js: 前缀：整串都是脚本
         if let range = text.range(of: "@js:", options: [.caseInsensitive]),
            text[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return evaluate(String(text[range.upperBound...]))
+            return evaluate(String(text[range.upperBound...]), nil)
         }
 
         var result = text
         var cursor = text.startIndex
+        var hadTag = false
         while let open = text.range(of: "<js>", options: [.caseInsensitive], range: cursor..<text.endIndex),
               let close = text.range(of: "</js>", options: [.caseInsensitive], range: open.upperBound..<text.endIndex) {
+            hadTag = true
             let script = String(text[open.upperBound..<close.lowerBound])
             let prefix = String(text[cursor..<open.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !prefix.isEmpty { result = prefix.replacingOccurrences(of: "@result", with: result) }
-            result = evaluate(script)
+            result = evaluate(script, nil)
             cursor = close.upperBound
         }
-        let tail = String(text[cursor...]).trimmingCharacters(in: .whitespacesAndNewlines)
-        if !tail.isEmpty {
-            // 有 @result 时用它承接上一段结果（对齐 Legado）；
-            // 没有 @result 时把 JS 段的返回值直接接在后缀前面，
-            // 例：<js>1+1</js>index.php?p=2 -> "2index.php?p=2"
-            if tail.contains("@result") {
-                result = tail.replacingOccurrences(of: "@result", with: result)
-            } else {
-                result += tail
+        if hadTag {
+            let tail = String(text[cursor...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty {
+                // 有 @result 时用它承接上一段结果（对齐 Legado）；
+                // 没有 @result 时把 JS 段的返回值直接接在后缀前面，
+                // 例：<js>1+1</js>index.php?p=2 -> "2index.php?p=2"
+                if tail.contains("@result") {
+                    result = tail.replacingOccurrences(of: "@result", with: result)
+                } else {
+                    result += tail
+                }
             }
+        }
+        // 「地址@js:脚本」：@js: 之前的地址文本作为脚本的初始 result，
+        // 脚本返回值就是最终地址（Legado 的 URL 模板写法）。实测订阅源
+        // 534/594「源仓库」写成 http@js:eval(...)、883/935「黄果短剧」写成
+        // 名称@js:模板串、649「晋江书单」写成 地址#@js:...result。
+        //
+        // 旧实现只认裸 @js: 前缀与 <js> 标签：遇到这种中间 @js: 时循环一次都不跑，
+        // 随后又把整串当 tail 拼回自身，地址直接变成双份（@js: 脚本也原样留在
+        // URL 里），请求必然 unsupported URL。脚本返回空时才退回前缀地址。
+        if let range = result.range(of: "@js:", options: [.caseInsensitive]) {
+            let prefix = String(result[..<range.lowerBound])
+            let script = String(result[range.upperBound...])
+            guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return prefix }
+            let value = evaluate(script, prefix)
+            return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? prefix : value
         }
         return result
     }

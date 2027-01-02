@@ -184,7 +184,9 @@ struct ReaderView: View {
             return
         }
         if x < 0.3 {
-            Task { await viewModel.goPrevious() }
+            // 连续滚动模式往前翻章同样落在上一章末尾，
+            // 与翻页模式保持一致（否则回翻要重新滚一整章）。
+            Task { await viewModel.goPrevious(openingAtLastPage: true) }
         } else if x > 0.7 {
             Task { await viewModel.goNext() }
         } else {
@@ -478,6 +480,9 @@ struct TextReaderView: View {
     }
 
     @State private var typography: Typography?
+    /// 往前翻章时要落在上一章末尾：正文异步加载，先记标记，
+    /// 等内容到位再滚到章末，否则会停在空白页顶部。
+    @State private var scrollToEndPending = false
 
     private var currentTypography: Typography {
         Typography(
@@ -528,7 +533,20 @@ struct TextReaderView: View {
                 .padding(.bottom, ReaderMetrics.bottomInset)
             }
             .onChange(of: viewModel.currentIndex) { _ in
-                proxy.scrollTo("content", anchor: .top)
+                scrollToEndPending = viewModel.consumePendingLastPage()
+                if scrollToEndPending {
+                    if !viewModel.isLoadingContent {
+                        scrollToEndPending = false
+                        proxy.scrollTo("chapterEnd", anchor: .bottom)
+                    }
+                } else {
+                    proxy.scrollTo("content", anchor: .top)
+                }
+            }
+            .onChange(of: viewModel.isLoadingContent) { loading in
+                guard scrollToEndPending, !loading else { return }
+                scrollToEndPending = false
+                proxy.scrollTo("chapterEnd", anchor: .bottom)
             }
         }
         .task(id: currentTypography) {
@@ -597,6 +615,7 @@ struct TextReaderView: View {
             .padding(.vertical, Theme.Spacing.md)
         }
         .padding(.top, Theme.Spacing.xxl)
+        .id("chapterEnd")
     }
 
     /// 展示用正文：空行丢弃，段首按设置决定是否缩进两格

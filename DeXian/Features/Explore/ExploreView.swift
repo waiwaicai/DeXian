@@ -8,6 +8,11 @@ struct ExploreView: View {
 
     @StateObject private var viewModel = ExploreViewModel()
 
+    /// 「全部发现源」列表：横向胶囊条一次只露出两三个，
+    /// 不给入口的话用户会以为「发现里只剩一个源」。
+    @State private var showSourceList = false
+    @State private var sourceQuery = ""
+
     var body: some View {
         ZStack {
             Theme.ColorToken.background.ignoresSafeArea()
@@ -29,6 +34,7 @@ struct ExploreView: View {
         }
         .navigationTitle("发现")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showSourceList) { sourceListSheet }
         .task {
             if viewModel.selectedSourceId == nil,
                let first = sources.exploreSources.first {
@@ -141,37 +147,120 @@ struct ExploreView: View {
     // MARK: 书源选择
 
     private var sourcePicker: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Theme.Spacing.sm) {
-                ForEach(sources.exploreSources) { source in
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Theme.Spacing.sm) {
+                    ForEach(sources.exploreSources) { source in
+                        Button {
+                            Task { await viewModel.select(source: source) }
+                        } label: {
+                            HStack(spacing: Theme.Spacing.xs) {
+                                Image(systemName: source.type.iconName)
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(source.name)
+                                    .font(.themeCaption)
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(viewModel.selectedSourceId == source.id
+                                             ? .white : Theme.ColorToken.textSecondary)
+                            .padding(.horizontal, Theme.Spacing.md)
+                            .padding(.vertical, Theme.Spacing.sm)
+                            .background(
+                                Capsule().fill(viewModel.selectedSourceId == source.id
+                                               ? Theme.Palette.brand : Theme.ColorToken.surface)
+                            )
+                            .overlay(
+                                Capsule().stroke(viewModel.selectedSourceId == source.id
+                                                 ? Color.clear : Theme.ColorToken.separator, lineWidth: 0.8)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .id(source.id)
+                    }
+                    allSourcesButton
+                }
+                .padding(.horizontal, Theme.Spacing.page)
+                .padding(.vertical, Theme.Spacing.md)
+            }
+            .onChange(of: viewModel.selectedSourceId) { value in
+                guard let value else { return }
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(value, anchor: .center) }
+            }
+        }
+    }
+
+    /// 发现源总数 + 完整列表入口。
+    private var allSourcesButton: some View {
+        Button {
+            sourceQuery = ""
+            showSourceList = true
+        } label: {
+            HStack(spacing: Theme.Spacing.xs) {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("全部 \(sources.exploreSources.count)")
+                    .font(.themeCaption)
+            }
+            .foregroundStyle(Theme.ColorToken.textSecondary)
+            .padding(.horizontal, Theme.Spacing.md)
+            .padding(.vertical, Theme.Spacing.sm)
+            .background(Capsule().fill(Theme.ColorToken.surface))
+            .overlay(Capsule().stroke(Theme.ColorToken.separator, lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 全部发现源：可搜索，选中后回到发现页并滚到对应胶囊。
+    private var sourceListSheet: some View {
+        NavigationStack {
+            List {
+                ForEach(filteredExploreSources) { source in
                     Button {
+                        showSourceList = false
                         Task { await viewModel.select(source: source) }
                     } label: {
-                        HStack(spacing: Theme.Spacing.xs) {
+                        HStack(spacing: Theme.Spacing.sm) {
                             Image(systemName: source.type.iconName)
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(source.name)
-                                .font(.themeCaption)
-                                .lineLimit(1)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Theme.Palette.brand)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(source.name)
+                                    .font(.themeCallout)
+                                    .lineLimit(1)
+                                if !source.group.trimmed.isEmpty {
+                                    Text(source.group)
+                                        .font(.themeTiny)
+                                        .foregroundStyle(Theme.ColorToken.textTertiary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: Theme.Spacing.xs)
+                            if viewModel.selectedSourceId == source.id {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(Theme.Palette.brand)
+                            }
                         }
-                        .foregroundStyle(viewModel.selectedSourceId == source.id
-                                         ? .white : Theme.ColorToken.textSecondary)
-                        .padding(.horizontal, Theme.Spacing.md)
-                        .padding(.vertical, Theme.Spacing.sm)
-                        .background(
-                            Capsule().fill(viewModel.selectedSourceId == source.id
-                                           ? Theme.Palette.brand : Theme.ColorToken.surface)
-                        )
-                        .overlay(
-                            Capsule().stroke(viewModel.selectedSourceId == source.id
-                                             ? Color.clear : Theme.ColorToken.separator, lineWidth: 0.8)
-                        )
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, Theme.Spacing.page)
-            .padding(.vertical, Theme.Spacing.md)
+            .searchable(text: $sourceQuery, prompt: "搜索书源名称或分组")
+            .navigationTitle("发现源（\(sources.exploreSources.count)）")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showSourceList = false }
+                }
+            }
+        }
+    }
+
+    private var filteredExploreSources: [BookSource] {
+        let query = sourceQuery.trimmed
+        guard !query.isEmpty else { return sources.exploreSources }
+        return sources.exploreSources.filter {
+            $0.name.localizedCaseInsensitiveContains(query)
+                || $0.group.localizedCaseInsensitiveContains(query)
         }
     }
 
@@ -348,7 +437,9 @@ final class ExploreViewModel: ObservableObject {
         isFinished = false
         page = 1
 
-        if let first = categories.first {
+        // 自动选中首个有地址的分类：个别源会先返回空地址的占位项，
+        // 直接选它会让发现页一进来就显示「该分类没有可用地址」。
+        if let first = categories.first(where: { !($0.url ?? "").trimmed.isEmpty }) {
             await select(category: first)
         }
     }

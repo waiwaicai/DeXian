@@ -483,11 +483,11 @@ final class SourceEngine {
 
 
 
-        let urlTemplate = RuleUtil.resolveJSSegments(request.url) { script in
+        let urlTemplate = RuleUtil.resolveJSSegments(request.url) { script, initial in
 
 
 
-            RuleUtil.asString(js.evaluate(script)) ?? ""
+            js.evaluateString(script, result: initial)
 
 
 
@@ -727,11 +727,11 @@ final class SourceEngine {
 
 
 
-        resolved = RuleUtil.resolveJSSegments(resolved) { script in
+        resolved = RuleUtil.resolveJSSegments(resolved) { script, initial in
 
 
 
-            RuleUtil.asString(js.evaluate(script)) ?? ""
+            js.evaluateString(script, result: initial)
 
 
 
@@ -2495,8 +2495,8 @@ final class SourceEngine {
 
         // 发现 / 目录 / 正文走的 POST 体同样要做模板替换（与 search 一致）。
         if let body = options.body {
-            let resolved = RuleUtil.resolveJSSegments(body) { script in
-                RuleUtil.asString(js.evaluate(script)) ?? ""
+            let resolved = RuleUtil.resolveJSSegments(body) { script, initial in
+                js.evaluateString(script, result: initial)
             }
             options.body = analyzer.interpolate(resolved)
         }
@@ -2729,8 +2729,8 @@ final class SourceEngine {
         // 不替换就会把字面模板发出去，服务端按 "{{key}}" 搜索返回空列表，
         // 界面表现是「这个源搜什么都搜不到」。
         if let body = finalOptions.body {
-            let resolved = RuleUtil.resolveJSSegments(body) { script in
-                RuleUtil.asString(js.evaluate(script)) ?? ""
+            let resolved = RuleUtil.resolveJSSegments(body) { script, initial in
+                js.evaluateString(script, result: initial)
             }
             finalOptions.body = analyzer.interpolate(resolved)
         }

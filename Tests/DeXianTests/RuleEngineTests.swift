@@ -258,6 +258,33 @@ final class RuleEngineTests: XCTestCase {
         XCTAssertEqual(dataSrc.first, "/cover/2.jpg")
     }
 
+    /// 链式段里的裸 CSS 选择器要继续当选择器：ul@li 必须得到每个 li，
+    /// 而不是整个 ul 的纯文本（图集 / 社区 / 短剧源列表空的根因）。
+    func testAnalyzeRuleBareCSSChainKeepsElements() {
+        let page = "<div class='wrap'><ul><li><a href='/1'>一</a></li><li><a href='/2'>二</a></li></ul>"
+            + "<ul><li><a href='/3'>三</a></li></ul></div>"
+        let analyzer = AnalyzeRule(content: page)
+        XCTAssertEqual(analyzer.listItems("ul@li").count, 3)
+        XCTAssertEqual(analyzer.stringList("ul@li@a@href"), ["/1", "/2", "/3"])
+        XCTAssertEqual(analyzer.listItems(".wrap@ul").count, 2)
+        XCTAssertEqual(analyzer.listItems("ul@tag.li").count, 3)
+    }
+
+    /// 属性优先：title 既是属性名也是标签名，a@title 必须取属性。
+    func testAnalyzeRuleChainPrefersAttributeOverTagName() {
+        let page = "<div class='item'><a href='/1' title='标题一'>一</a></div>"
+        let analyzer = AnalyzeRule(content: page)
+        XCTAssertEqual(analyzer.string(".item@a@title"), "标题一")
+        XCTAssertEqual(analyzer.string(".item@a@href"), "/1")
+    }
+
+    /// 单值字段只取第一条：地址类规则命中多条时不能用换行拼成一个地址。
+    func testAnalyzeRuleFirstStringTakesFirstMatch() {
+        let page = "<div><a class='next' href='/p2'>下一页</a><a class='next' href='/p2'>下一页</a></div>"
+        let analyzer = AnalyzeRule(content: page)
+        XCTAssertEqual(analyzer.firstString(".next@href"), "/p2")
+        XCTAssertEqual(analyzer.string(".next@href"), "/p2\n/p2")
+    }
     func testAnalyzeRuleXPathChain() {
         let analyzer = AnalyzeRule(content: html)
         let authors = analyzer.stringList("//span[@class='author']/text()")
@@ -1549,6 +1576,106 @@ final class RssTests: XCTestCase {
         XCTAssertEqual(source.categories.count, 2)
     }
 
+    /// 脚本型 sortUrl 可能返回 JSON 数组；模板地址不能被提前拼坏。
+    func testRssCategoriesParseJSONAndKeepTemplates() {
+        let json = """
+        [{"title":"最新","url":"https://a.test/new/page/{{page}}"},{"name":"分类二","link":"/c/2"}]
+        """
+        let items = RssSource.parseCategories(json)
+        XCTAssertEqual(items.map(\.title), ["最新", "分类二"])
+        XCTAssertEqual(items.first?.url, "https://a.test/new/page/{{page}}")
+
+        let source = RssSource(dict: ["sourceName": "脚本分类", "sourceUrl": "https://a.test",
+                                      "sortUrl": "@js: return '';"])
+        let templated = RssCategory(title: "模板", url: "{{source.get('line')}}/browse{{page==1?'':'/page-'+page}}")
+        XCTAssertEqual(RssSource.resolvedListURL(category: templated, source: source), templated.url)
+        let relative = RssCategory(title: "相对", url: "/list")
+        XCTAssertEqual(RssSource.resolvedListURL(category: relative, source: source), "https://a.test/list")
+    }
+
+    /// 分类地址里的单个 # 是真实内容（SPA 路由 / 复合 ★ 地址），不能截断。
+    func testRssCategoriesKeepFragmentAndStripOnlyDoubleHash() {
+        let composite = "在线::https://a.test/#/【icon】《标题》◎简介◎★https://b.test/【i2】《t2》◎d2◎"
+        let items = RssSource.parseCategories(composite)
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items.first?.url, "https://a.test/#/【icon】《标题》◎简介◎★https://b.test/【i2】《t2》◎d2◎")
+
+        let annotated = RssSource.parseCategories("说明::https://a.test/list##这是注释")
+        XCTAssertEqual(annotated.first?.url, "https://a.test/list")
+    }
+
+    /// sourceUrl / searchUrl 的 ##注释 要剥离，脚本型地址原样保留。
+    func testRssSourceURLStripsAnnotationButKeepsScript() {
+        let plain = RssSource(dict: ["sourceName": "a", "sourceUrl": "https://a.test##平静",
+                                   "searchUrl": "https://a.test/s?key={{key}}##注释"])
+        XCTAssertEqual(plain.url, "https://a.test")
+        XCTAssertEqual(plain.searchUrl, "https://a.test/s?key={{key}}")
+
+        let script = RssSource(dict: ["sourceName": "b", "sourceUrl": "http@js:eval(String(cache.getFromMemory('k')))"])
+        XCTAssertTrue(script.url.contains("@js:"))
+    }
+
+    /// 地址声明 webView 选项时要能识别，并给出干净地址。
+    func testRssWebViewOptionIsRecognized() {
+        let rule = "https://a.test/?i=1,{\"webView\": true}"
+        XCTAssertTrue(RssEngine.requiresWebView(rule))
+        XCTAssertEqual(RssEngine.plainURL(rule), "https://a.test/?i=1")
+        XCTAssertFalse(RssEngine.requiresWebView("https://a.test/?i=1"))
+    }
+    func testResolveJSSegmentsHandlesInlineUrlScript() {
+        let js = JSEngine(host: JSEngine.Host())
+        let evaluated = RuleUtil.resolveJSSegments("https://a.test/base@js:result + '/list'") { script, initial in
+            js.evaluateString(script, result: initial)
+        }
+        XCTAssertEqual(evaluated, "https://a.test/base/list")
+
+        let direct = RuleUtil.resolveJSSegments("http@js:'https://real.test/'.concat('api')") { script, initial in
+            js.evaluateString(script, result: initial)
+        }
+        XCTAssertEqual(direct, "https://real.test/api")
+
+        // 脚本无返回值时退回 @js: 前面的地址，而不是把整串再拼一遍
+        let fallback = RuleUtil.resolveJSSegments("https://a.test/home#@js:void 0") { script, initial in
+            js.evaluateString(script, result: initial)
+        }
+        XCTAssertEqual(fallback, "https://a.test/home#")
+    }
+
+    func testJSEngineCacheIsSharedAcrossEngines() {
+        let key = "dx_test_shared_" + UUID().uuidString
+        let first = JSEngine(host: JSEngine.Host())
+        _ = first.evaluate("cache.putMemory('\(key)', 'value-1')")
+        let second = JSEngine(host: JSEngine.Host())
+        XCTAssertEqual(second.evaluateString("cache.getFromMemory('\(key)')"), "value-1")
+        _ = second.evaluate("cache.deleteMemory('\(key)')")
+        XCTAssertEqual(first.evaluateString("cache.getFromMemory('\(key)')"), "")
+    }
+
+    func testRssEngineResolvesDynamicSourceURL() {
+        let key = "dx_yck_" + UUID().uuidString
+        JSEngine.storeCachedValue(key, "'https://dynamic.test/api'")
+        let source = RssSource(dict: [
+            "sourceName": "源仓库", "sourceUrl": "http@js:eval(String(cache.getFromMemory('\(key)')))"
+        ])
+        let resolved = RssEngine(source: source).resolvedSourceURL()
+        XCTAssertEqual(resolved, "https://dynamic.test/api")
+    }
+
+    func testResponseObjectExposesUrlAsPropertyAndFunction() {
+        let js = JSEngine(host: JSEngine.Host())
+        guard let context = js.context else { return XCTFail("missing context") }
+        let response = HTTPResponse(
+            data: Data("ok".utf8), text: "ok", headers: [:], statusCode: 200,
+            finalURL: URL(string: "https://landed.test/page"), raw: nil
+        )
+        let object = js.makeResponseObject(response, context: context)
+        context.setObject(object, forKeyedSubscript: "res" as NSString)
+        XCTAssertEqual(js.evaluateString("typeof res.url"), "function")
+        XCTAssertEqual(js.evaluateString("String(res.url)"), "https://landed.test/page")
+        XCTAssertEqual(js.evaluateString("res.url()"), "https://landed.test/page")
+        XCTAssertEqual(js.evaluateString("res.finalUrl"), "https://landed.test/page")
+    }
+
     func testRssSearchURLPlaceholder() {
         let dict: [String: Any] = [
             "sourceName": "搜索源", "sourceUrl": "https://example.com",
@@ -2373,6 +2500,32 @@ final class RssTests: XCTestCase {
         XCTAssertEqual(page.controls.first { $0.title == "刷新" }?.type, "button")
         XCTAssertEqual(page.controls.first { $0.title == "搜索关键词" }?.type, "text")
         XCTAssertEqual(page.controls.first { $0.title == "字数" }?.type, "select")
+    }
+
+    /// 动作型 URL（登录等入口）要变成按钮，而不是分类。
+    ///
+    /// 光遇聚合默认「发现页来源=番茄」时，infoData 第一项是
+    /// {"title":"登录番茄","url":"{\\{java.startBrowser(...);}}"}。
+    /// 旧版把它当分类并在进入发现页时自动选中 → 引擎求值后拿不到地址，
+    /// 页面直接「加载失败 · 地址为空」。它应当渲染成按钮，点击才执行脚本。
+    func testExplorePageTurnsActionURLIntoButton() {
+        let raw = #"""
+        [
+          {"title":"登录番茄","url":"{\\{java.startBrowser(\"https://fanqienovel.com/\",\"番茄登录\");}}"},
+          {"title":"🔍搜索","type":"button","action":"exploreSearch()"},
+          {"title":"空间","url":"https://api.test/discoverse?tab=空间&page={{page}}"}
+        ]
+        """#
+        let page = ExplorePage.parse(raw)
+        XCTAssertEqual(page.categories.map(\.title), ["空间"])
+        XCTAssertEqual(page.categories.first?.url, "https://api.test/discoverse?tab=空间&page={{page}}")
+        let login = page.controls.first { $0.title == "登录番茄" }
+        XCTAssertNotNil(login)
+        XCTAssertEqual(login?.type, "button")
+        XCTAssertTrue(login?.isButton ?? false)
+        XCTAssertEqual(login?.action, #"java.startBrowser("https://fanqienovel.com/","番茄登录");"#)
+        // 普通按钮依旧保留
+        XCTAssertTrue(page.controls.contains { $0.title == "🔍搜索" && $0.isButton })
     }
 
     /// 静态 "标题::地址" 文本仍要解析成分类，且走同一套入口

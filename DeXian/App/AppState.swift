@@ -22,6 +22,16 @@ final class AppState: ObservableObject {
     /// 发现页拿不到它（两个页面各自持有 @StateObject）。
     @Published var searchKeyword: String?
 
+    /// 系统级一键导入请求：legado:// / yuedu:// / dexian:// 链接唤起 App 时写入，
+    /// 由 RootView 弹出对应导入页并自动开始解析。
+    @Published var pendingImport: PendingImportLink?
+
+    struct PendingImportLink: Identifiable, Equatable {
+        let id = UUID()
+        let link: String
+        let preferRss: Bool
+    }
+
     struct ToastMessage: Identifiable, Equatable {
         var id = UUID()
         var text: String

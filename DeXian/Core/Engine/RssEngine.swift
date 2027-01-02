@@ -26,26 +26,28 @@ final class RssEngine {
         analyzer.page = page
 
         var target = analyzer.interpolate(urlTemplate.trimmed.isEmpty ? source.url : urlTemplate)
-        target = RuleUtil.resolveJSSegments(target) { script in
-            RuleUtil.asString(js.evaluate(script)) ?? ""
+        target = RuleUtil.resolveJSSegments(target) { script, initial in
+            js.evaluateString(script, result: initial)
         }
         let parsed = HTTPClient.parseURLRule(target)
         var options = parsed.options
         options.method = options.method.isEmpty ? "GET" : options.method
 
         let content = try await fetch(urlString: parsed.url, options: options)
+        Log.debugLog("rss", "list fetch \(source.name) page=\(page) len=\(content.count) url=\(parsed.url.prefix(160))")
 
         // 没有 ruleArticles 的源（如"源仓库官方纯净"）：直接把页面里的链接当作文章
         guard source.hasArticleRule else {
             return RssPage(
                 articles: fallbackArticles(html: content, baseUrl: parsed.url, js: js),
-                nextPageURL: resolveNextPage(html: content, baseUrl: parsed.url, page: page, js: js)
+                nextPageURL: resolvedNextPageURL(html: content, baseUrl: parsed.url, page: page, js: js, template: urlTemplate, fallbackBase: source.url)
             )
         }
 
         let listAnalyzer = makeAnalyzer(content: content, baseUrl: parsed.url, js: js)
         listAnalyzer.page = page
         let items = listAnalyzer.listItems(source.ruleArticles)
+        Log.debugLog("rss", "list items \(source.name) count=\(items.count) rule=\(source.ruleArticles.prefix(60))")
         var results: [RssArticle] = []
         var seen = Set<String>()
         for item in items {
@@ -57,8 +59,59 @@ final class RssEngine {
         }
         return RssPage(
             articles: results,
-            nextPageURL: resolveNextPage(html: content, baseUrl: parsed.url, page: page, js: js)
+            nextPageURL: resolvedNextPageURL(html: content, baseUrl: parsed.url, page: page, js: js, template: urlTemplate, fallbackBase: source.url)
         )
+    }
+
+    /// 求值 sortUrl 得到分类列表。
+    ///
+    /// Legado 的订阅源有两类 sortUrl：
+    /// - 静态文本：每行 “名称::地址”（含 {{page}} / {{source.get(...)}} 模板）；
+    /// - 脚本：@js: / <js> 动态返回 “名称::地址” 文本或 JSON 数组。
+    /// 旧实现只按静态文本切分行，微博 / Lofter / 蜜橘视频 这类脚本分类全部得到 0 条，
+    /// 页面只能退回 sourceUrl 甚至直接打不开。这里把脚本求值后统一解析。
+    func resolveCategories() -> [RssCategory] {
+        let raw = source.sortUrl.trimmed
+        guard !raw.isEmpty else { return [] }
+        let lowered = raw.lowercased()
+        guard lowered.hasPrefix("@js:") || lowered.hasPrefix("<js>") || raw.contains("<js>") else {
+            return RssSource.parseCategories(raw)
+        }
+        let js = makeJSEngine(content: nil)
+        let text = RuleUtil.resolveJSSegments(raw) { script, initial in
+            js.evaluateString(script, result: initial)
+        }
+        return RssSource.parseCategories(text)
+    }
+
+    /// 下一页地址：兼容 Legado 的 “PAGE” 模板翻页约定。
+    ///
+    /// ruleNextPage 写成 PAGE / page 时不是选择器，而是表示“同一个地址模板把
+    /// 页码加一”。旧实现会把它当相对地址拼成 https://host/PAGE，点加载更多必 404。
+    private func resolvedNextPageURL(
+        html: String,
+        baseUrl: String,
+        page: Int,
+        js: JSEngine,
+        template: String,
+        fallbackBase: String
+    ) -> String? {
+        let rule = source.ruleNextPage.trimmed
+        guard !rule.isEmpty else { return nil }
+        if rule.lowercased() == "page" {
+            js.page = page + 1
+            let analyzer = makeAnalyzer(content: nil, baseUrl: fallbackBase, js: js)
+            analyzer.page = page + 1
+            var target = analyzer.interpolate(template)
+            target = RuleUtil.resolveJSSegments(target) { script, initial in
+                js.evaluateString(script, result: initial)
+            }
+            let parsed = HTTPClient.parseURLRule(target)
+            let resolved = RuleUtil.absoluteURL(parsed.url, base: baseUrl)
+            guard !resolved.isBlank, resolved != baseUrl else { return nil }
+            return resolved
+        }
+        return resolveNextPage(html: html, baseUrl: baseUrl, page: page, js: js)
     }
 
     /// 从当前列表页解析"下一页"地址（对应 Legado 的 ruleNextPage）。
@@ -69,10 +122,13 @@ final class RssEngine {
         guard !rule.isEmpty else { return nil }
         let analyzer = makeAnalyzer(content: html, baseUrl: baseUrl, js: js)
         analyzer.page = page
-        var value = analyzer.string(rule).trimmed
+        // 下一页地址天然只有一个值：ruleNextPage 常写成 a.-1@href 这类
+        // 会命中多条的规则，string() 会把多条用换行拼起来，得到
+        // "1_2.html\n1_2.html" 这种根本打不开的地址（加载更多必失败）。
+        var value = analyzer.firstString(rule).trimmed
         guard !value.isBlank else { return nil }
-        value = RuleUtil.resolveJSSegments(value) { script in
-            RuleUtil.asString(js.evaluate(script)) ?? ""
+        value = RuleUtil.resolveJSSegments(value) { script, initial in
+            js.evaluateString(script, result: initial)
         }.trimmed
         guard !value.isBlank else { return nil }
         let resolved = RuleUtil.absoluteURL(value, base: baseUrl)
@@ -89,8 +145,8 @@ final class RssEngine {
         let analyzer = makeAnalyzer(content: nil, baseUrl: link, js: js)
 
         var target = analyzer.interpolate(link)
-        target = RuleUtil.resolveJSSegments(target) { script in
-            RuleUtil.asString(js.evaluate(script)) ?? ""
+        target = RuleUtil.resolveJSSegments(target) { script, initial in
+            js.evaluateString(script, result: initial)
         }
         let parsed = HTTPClient.parseURLRule(target)
         var options = parsed.options
@@ -155,8 +211,8 @@ final class RssEngine {
         analyzer.page = page
 
         var target = analyzer.interpolate(raw)
-        target = RuleUtil.resolveJSSegments(target) { script in
-            RuleUtil.asString(js.evaluate(script)) ?? ""
+        target = RuleUtil.resolveJSSegments(target) { script, initial in
+            js.evaluateString(script, result: initial)
         }
         let parsed = HTTPClient.parseURLRule(target)
         var options = parsed.options
@@ -194,15 +250,25 @@ final class RssEngine {
         analyzer.key = keyword
 
         let title = analyzer.string(source.ruleTitle).trimmed
-        let link = analyzer.string(source.ruleLink).trimmed
+        // 地址类字段只取第一条（对齐 Legado 的 isUrl 分支）：多条命中时
+        // 用换行拼起来的字符串根本不是地址。
+        let rawLink = analyzer.firstString(source.ruleLink).trimmed
+        let parsedLink = HTTPClient.parseURLRule(rawLink)
+        let link = parsedLink.url.trimmed
         guard !title.isEmpty || !link.isEmpty else { return nil }
         // 只有链接没标题时，用链接末段兜底
         let finalTitle = title.isEmpty ? (URL(string: link)?.lastPathComponent ?? link) : title
 
-        let image = analyzer.string(source.ruleImage)
+        let image = HTTPClient.parseURLRule(analyzer.firstString(source.ruleImage)).url
+        let absoluteLink = RuleUtil.absoluteURL(link, base: baseUrl)
+        // webView 标记要跟着条目走：正文页据此直接交给 WebView，
+        // 不再先发一次注定失败的 HTTP 请求。
+        let resolvedLink = parsedLink.options.webView && !absoluteLink.isBlank
+            ? absoluteLink + ",{\"webView\":true}"
+            : absoluteLink
         return RssArticle(
             title: finalTitle,
-            link: RuleUtil.absoluteURL(link, base: baseUrl),
+            link: resolvedLink,
             pubDate: analyzer.string(source.rulePubDate).trimmed,
             summary: analyzer.string(source.ruleDescription).trimmed,
             imageUrl: RuleUtil.absoluteURL(image, base: baseUrl),
@@ -239,6 +305,46 @@ final class RssEngine {
         return results
     }
 
+    /// 求值订阅源入口地址 sourceUrl。
+    ///
+    /// 高级订阅源会把 sourceUrl 写成模板或脚本：
+    /// - 「黄果短剧@js:模板串」：脚本返回真实入口地址；
+    /// - 「http@js:eval(String(cache.getFromMemory('yckdm')))」：header 脚本缓存发布页地址，
+    ///   这里求值取回；
+    /// - 「https://…/index_{{page}}.html」：带 {{page}} 模板的地址。
+    /// WebView 兜底（needsWebFallback）与「打开原文」必须用求值后的地址，
+    /// 否则 WebView 直接拿到带 @js: 的字符串，报 unsupported URL。
+    func resolvedSourceURL(page: Int = 1) -> String {
+        let raw = source.url.trimmed
+        guard !raw.isEmpty else { return "" }
+        guard raw.lowercased().contains("@js:") || raw.lowercased().contains("<js>") || raw.contains("{{") else { return raw }
+        let js = makeJSEngine(content: nil)
+        js.page = page
+        let analyzer = makeAnalyzer(content: nil, baseUrl: raw, js: js)
+        analyzer.page = page
+        var target = analyzer.interpolate(raw)
+        target = RuleUtil.resolveJSSegments(target) { script, initial in
+            js.evaluateString(script, result: initial)
+        }.trimmed
+        let parsed = HTTPClient.parseURLRule(target)
+        return parsed.url.trimmed
+    }
+
+    /// 地址是否声明了 webView 选项（形如 地址,{"webView":true}）。
+    ///
+    /// Legado 里这类地址必须交给 WebView 渲染：普通 HTTP 请求拿回来的是
+    /// 空壳页 / 验证页，列表与正文规则一条也匹配不上。下载站、JS 网关站
+    /// 普遍这么写，旧实现把选项解析出来却没人消费，表现是「点开一直转圈
+    /// 或者说列表为空」。
+    static func requiresWebView(_ urlRule: String) -> Bool {
+        HTTPClient.parseURLRule(urlRule).options.webView
+    }
+
+    /// 去掉尾随选项后的纯地址，供 WebView / 外部浏览器使用。
+    static func plainURL(_ urlRule: String) -> String {
+        HTTPClient.parseURLRule(urlRule).url
+    }
+
     // MARK: 网络
 
     private func fetch(urlString: String, options: HTTPRequestOptions) async throws -> String {
@@ -273,8 +379,24 @@ final class RssEngine {
 
     private func parseHeaders() -> [String: String] {
         let raw = source.header.trimmed
-        guard !raw.isEmpty, raw.hasPrefix("{") else { return [:] }
-        guard let dictionary = raw.jsonObject as? [String: Any] else { return [:] }
+        guard !raw.isEmpty else { return [:] }
+        var text = raw
+        // Legado 允许 header 写成 @js: / <js>，由脚本按登录态、线路、随机 UA 等
+        // 动态生成 JSON 字符串（微博 / Lofter / 蜜橘视频 等高级订阅源都这么做）。
+        // 旧实现只认以 { 开头的静态 JSON，动态 header 全部被丢掉 —— 请求缺 UA /
+        // Referer / deviceid，站点直接返回空页或 403，列表自然一条也解析不出来。
+        if raw.hasPrefix("@js:") || raw.hasPrefix("<js>") || raw.contains("<js>") || raw.contains("<JS>") {
+            let js = makeJSEngine(content: nil, headerOverride: [:])
+            text = RuleUtil.resolveJSSegments(raw) { script, initial in
+                js.evaluateString(script, result: initial)
+            }.trimmed
+        } else if raw.contains("{{") {
+            let js = makeJSEngine(content: nil, headerOverride: [:])
+            let analyzer = makeAnalyzer(content: nil, baseUrl: source.url, js: js)
+            text = analyzer.interpolate(raw).trimmed
+        }
+        guard text.hasPrefix("{") else { return [:] }
+        guard let dictionary = text.jsonObject as? [String: Any] else { return [:] }
         var result: [String: String] = [:]
         for (key, value) in dictionary {
             let lowered = key.lowercased()
@@ -286,7 +408,7 @@ final class RssEngine {
 
     // MARK: 构建
 
-    private func makeJSEngine(content: Any?) -> JSEngine {
+    private func makeJSEngine(content: Any?, headerOverride: [String: String]? = nil) -> JSEngine {
         var host = JSEngine.Host()
         host.sourceKey = source.id
         host.sourceName = source.name
@@ -295,7 +417,7 @@ final class RssEngine {
         host.sourceComment = source.comment
         host.sourceHeader = source.header
         host.loginUrl = source.loginUrl
-        host.headers = headers
+        host.headers = headerOverride ?? headers
         host.document = content as? HTMLNode
 
         // 订阅源声明原样透传：脚本直接读 source.sourceIcon（51 处）/

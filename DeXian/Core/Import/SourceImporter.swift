@@ -211,8 +211,12 @@ enum SourceImporter {
     static func shareLinkPayload(_ text: String) -> (payload: String, preferRss: Bool)? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowered = trimmed.lowercased()
-        guard lowered.hasPrefix("legado://") || lowered.hasPrefix("yuedu://") else { return nil }
-        let preferRss = lowered.contains("rss") || lowered.contains("subscription")
+        guard lowered.hasPrefix("legado://") || lowered.hasPrefix("yuedu://")
+              || lowered.hasPrefix("dexian://") else { return nil }
+        // 只看 scheme 后面的路径段：src 参数里的地址常含 /rss/ 之类的路径，
+        // 拿整串判定会把「书源分享」误判成订阅源，导入结果被丢弃。
+        let head = lowered.components(separatedBy: "?").first ?? lowered
+        let preferRss = head.contains("rss") || head.contains("subscription")
 
         if let components = URLComponents(string: trimmed),
            let src = components.queryItems?.first(where: { $0.name.lowercased() == "src" })?.value,

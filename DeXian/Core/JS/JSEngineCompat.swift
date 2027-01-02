@@ -121,7 +121,11 @@ extension JSEngine {
             let target = JSEngine.stringFrom(value).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !target.isEmpty else { return "" }
 
-            // 命中缓存直接返回：同一条规则在一次阅读里可能反复导入
+            // 命中缓存直接返回：同一个远程库会被多个引擎（列表 / 正文 / header）反复导入，
+            // 只放在引擎实例缓存里等于每次重建引擎都重新下载一遍。
+            let cacheKey = "dxscript:" + target
+            let shared = JSEngine.cachedValue(cacheKey)
+            if !shared.isEmpty { return shared }
             if let cached = self.cache[target], !cached.isEmpty { return cached }
 
             var text = ""
@@ -131,7 +135,10 @@ extension JSEngine {
             } else {
                 text = (try? String(contentsOf: FileStorage.url(target), encoding: .utf8)) ?? ""
             }
-            if !text.isEmpty { self.cache[target] = text }
+            if !text.isEmpty {
+                self.cache[target] = text
+                JSEngine.storeCachedValue(cacheKey, text)
+            }
             return text
         }
         java.setObject(importScript, forKeyedSubscript: "importScript" as NSString)

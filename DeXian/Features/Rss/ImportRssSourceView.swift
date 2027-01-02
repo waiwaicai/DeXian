@@ -4,6 +4,9 @@ import UniformTypeIdentifiers
 /// 订阅源导入：本地文件 / 剪贴板 / 网络链接 / 二维码。
 /// 与书源导入共用 SourceImporter，只把结果落到 RssStore。
 struct ImportRssSourceView: View {
+    /// 由系统分享链接（legado:// / yuedu://）自动带入的原始链接；nil 表示用户手动进入导入页。
+    var incomingLink: String? = nil
+
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var rss: RssStore
     @Environment(\.dismiss) private var dismiss
@@ -57,6 +60,12 @@ struct ImportRssSourceView: View {
                 urlText = value
                 Task { await importFromURL() }
             }
+        }
+
+        .task(id: incomingLink) {
+            guard let link = incomingLink, urlText.isEmpty else { return }
+            urlText = link
+            await importFromURL()
         }
     }
 
@@ -206,32 +215,47 @@ struct ImportRssSourceView: View {
             finish("剪贴板没有内容", style: .failure)
             return
         }
-        await apply(text: text)
+        // 剪贴板里可能是 legado:// 一键导入链接，统一走 importFromURL 的拆解逻辑
+        urlText = text
+        await importFromURL()
     }
 
     private func importFromURL() async {
         let value = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return }
-        isImporting = true
-        defer { isImporting = false }
 
-        if value.hasPrefix("[") || value.hasPrefix("{") {
-            let result = await SourceImporter.parseInBackground(text: value, preferRss: true)
-            await handle(result: result)
-            return
-        }
-
-        guard let url = URL(string: value), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+        // 阅读 / Legado 的一键导入链接：legado://import/rssSource?src=… / import/auto?src=…
+        // / yuedu://rsssource/… 。src 可能是 http(s) 地址、Base64 或 JSON 文本。
+        // 旧实现只认裸 http(s) 与 JSON：粘贴分享链接一律判「链接格式不正确」，
+        // 订阅源的一键导入实际不可用。
+        let share = SourceImporter.shareLinkPayload(value)
+        let payload = (share?.payload ?? value).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !payload.isEmpty else {
             finish("链接格式不正确", style: .failure)
             return
         }
+        isImporting = true
+        defer { isImporting = false }
 
-        do {
-            let result = try await SourceImporter.importFromURL(value, preferRss: true)
+        if payload.hasPrefix("[") || payload.hasPrefix("{") {
+            let result = await SourceImporter.parseInBackground(text: payload, preferRss: true)
             await handle(result: result)
-        } catch {
-            finish("下载失败：" + error.localizedDescription, style: .failure)
+            return
         }
+
+        if let url = URL(string: payload), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            do {
+                let result = try await SourceImporter.importFromURL(payload, preferRss: true)
+                await handle(result: result)
+            } catch {
+                finish("下载失败：" + error.localizedDescription, style: .failure)
+            }
+            return
+        }
+
+        // Base64 / 分享文本：交给统一解析（parse 内部会解 Base64 与嵌套 JSON）
+        let result = await SourceImporter.parseInBackground(text: payload, preferRss: true)
+        await handle(result: result)
     }
 
     private func handleFile(_ result: Result<[URL], Error>) {

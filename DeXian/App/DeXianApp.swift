@@ -59,6 +59,15 @@ struct RootView: View {
         case shelf, explore, rss, search, settings
     }
 
+    /// 外部链接唤起：legado://import/rssSource?src=… / auto / yuedu://…
+    /// 统一转为根视图的导入请求：订阅源链接切到订阅页并直接弹订阅导入页，其余走书源导入。
+    private func handleIncomingURL(_ url: URL) {
+        let raw = url.absoluteString
+        guard let share = SourceImporter.shareLinkPayload(raw) else { return }
+        appState.selectedTab = share.preferRss ? .rss : .explore
+        appState.pendingImport = AppState.PendingImportLink(link: raw, preferRss: share.preferRss)
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
             TabView(selection: $appState.selectedTab) {
@@ -105,6 +114,24 @@ struct RootView: View {
             NavigationStack {
                 ReaderView(book: book, source: sources.source(id: book.origin), shelf: shelf)
             }
+        }
+
+        .onOpenURL { url in
+            handleIncomingURL(url)
+        }
+        .sheet(item: $appState.pendingImport) { request in
+            NavigationStack {
+                if request.preferRss {
+                    ImportRssSourceView(incomingLink: request.link)
+                } else {
+                    ImportSourceView(incomingLink: request.link)
+                }
+            }
+            .environmentObject(appState)
+            .environmentObject(appState.sources)
+            .environmentObject(appState.rss)
+            .environmentObject(appState.shelf)
+            .environmentObject(appState.settings)
         }
     }
 }
