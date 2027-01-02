@@ -1621,6 +1621,16 @@ final class RssTests: XCTestCase {
         XCTAssertTrue(RssEngine.requiresWebView(rule))
         XCTAssertEqual(RssEngine.plainURL(rule), "https://a.test/?i=1")
         XCTAssertFalse(RssEngine.requiresWebView("https://a.test/?i=1"))
+
+        // query 后面跟选项时同样要识别：截断 query 不能把选项一起丢掉。
+        let query = "https://a.test/list?p=2,{\"webView\":true}"
+        XCTAssertTrue(RssEngine.requiresWebView(query))
+        XCTAssertEqual(RssEngine.plainURL(query), "https://a.test/list?p=2")
+
+        // query 里的 ,{...} 是页面内容而不是选项时，地址仍要干净。
+        let content = "https://a.test/s?q=美足,{\"title\":\"美足\"}"
+        XCTAssertEqual(RssEngine.plainURL(content), "https://a.test/s?q=美足")
+        XCTAssertFalse(RssEngine.requiresWebView(content))
     }
     func testResolveJSSegmentsHandlesInlineUrlScript() {
         let js = JSEngine(host: JSEngine.Host())

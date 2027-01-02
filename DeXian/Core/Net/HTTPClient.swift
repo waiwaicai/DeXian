@@ -327,6 +327,13 @@ final class HTTPClient {
             let beforeQuestion = String(text[..<question]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !candidate.isEmpty, !beforeQuestion.isEmpty,
                candidate.lowercased().hasPrefix("http://") || candidate.lowercased().hasPrefix("https://") {
+                // 截断前先取走尾随选项：download 站常写成
+                // https://host/?i=1,{"webView":true}，直接丢掉逗号后面那段
+                // 会把 webView / headers / method 一起丢掉，页面只能拿到空壳。
+                if let split = splitTrailingOptions(text),
+                   let dictionary = optionObject(from: split.options) {
+                    options = parseOptions(dictionary)
+                }
                 text = candidate
             }
         }
