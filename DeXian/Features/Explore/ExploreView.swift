@@ -150,6 +150,7 @@ struct ExploreView: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Theme.Spacing.sm) {
+                    allSourcesButton
                     ForEach(sources.exploreSources) { source in
                         Button {
                             Task { await viewModel.select(source: source) }
@@ -177,7 +178,6 @@ struct ExploreView: View {
                         .buttonStyle(.plain)
                         .id(source.id)
                     }
-                    allSourcesButton
                 }
                 .padding(.horizontal, Theme.Spacing.page)
                 .padding(.vertical, Theme.Spacing.md)
@@ -190,6 +190,9 @@ struct ExploreView: View {
     }
 
     /// 发现源总数 + 完整列表入口。
+    ///
+    /// 必须放在胶囊条最前面：源多达上千个时，排在末尾的入口
+    /// 永远划不到，用户会以为「发现里只有眼前这几个源」。
     private var allSourcesButton: some View {
         Button {
             sourceQuery = ""
