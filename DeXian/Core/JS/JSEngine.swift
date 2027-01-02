@@ -870,8 +870,12 @@ final class JSEngine {
         }
         java.setObject(getOverload, forKeyedSubscript: "get" as NSString)
 
-        let putVariable: @convention(block) (String, JSValue) -> Void = { [weak self] name, value in
-            self?.host.variables[name] = JSEngine.stringFrom(value)
+        // 返回写入的值（对齐 Legado JsExtensions.put）：书源把 java.put 当插值用，
+        // 返回 undefined 时整个占位符变成空串，POST body 里的 id 就丢了。
+        let putVariable: @convention(block) (String, JSValue) -> String = { [weak self] name, value in
+            let text = JSEngine.stringFrom(value)
+            self?.host.variables[name] = text
+            return text
         }
         java.setObject(putVariable, forKeyedSubscript: "put" as NSString)
 
@@ -1207,8 +1211,10 @@ final class JSEngine {
         }
         source.setObject(removeLoginInfo, forKeyedSubscript: "removeLoginInfo" as NSString)
 
-        let put: @convention(block) (String, JSValue) -> Void = { [weak self] name, value in
-            self?.host.variables[name] = JSEngine.stringFrom(value)
+        let put: @convention(block) (String, JSValue) -> String = { [weak self] name, value in
+            let text = JSEngine.stringFrom(value)
+            self?.host.variables[name] = text
+            return text
         }
         source.setObject(put, forKeyedSubscript: "put" as NSString)
 

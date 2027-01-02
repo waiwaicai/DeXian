@@ -3896,6 +3896,14 @@ final class RssTests: XCTestCase {
         XCTAssertEqual(parsed.options.method, "POST")
         XCTAssertEqual(parsed.options.body, "id=2")
     }
+    /// java.put / source.put 必须返回写入的值：书源把 java.put 当插值用，
+    /// 返回 undefined 时占位符变空串，POST body 里的 id 就丢了（漫漫漫画目录）。
+    func testPutVariableReturnsStoredValue() {
+        let js = JSEngine()
+        XCTAssertEqual(RuleUtil.asString(js.evaluate("java.put('id', '4165')")), "4165")
+        XCTAssertEqual(RuleUtil.asString(js.evaluate("source.put('id', '4166')")), "4166")
+        XCTAssertEqual(js.variable(named: "id"), "4166")
+    }
     // MARK: 求值超时保护
 
     /// 死循环脚本必须限时返回 nil，引擎毒化后不再占用线程。
