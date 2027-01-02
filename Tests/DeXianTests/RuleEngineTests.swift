@@ -3851,6 +3851,27 @@ final class RssTests: XCTestCase {
         XCTAssertEqual(items.count, 2)
         XCTAssertEqual((items.first as? HTMLNode)?.attribute("href"), "/t1")
     }
+    /// 无前导斜杠的相对地址必须先按 base 补全：Discuz 论坛源写
+    /// forum.php?mod=forumdisplay&fid=2，先补 https:// 会得到
+    /// https://forum.php?... 之后再无法修正，请求直接 DNS 失败。
+    func testParseURLRuleResolvesRelativeQueryAgainstBase() {
+        let parsed = HTTPClient.parseURLRule(
+            "forum.php?mod=forumdisplay&fid=2&mobile=2",
+            base: "https://bbs.example.com/index.php?mobile=2"
+        )
+        XCTAssertEqual(parsed.url, "https://bbs.example.com/forum.php?mod=forumdisplay&fid=2&mobile=2")
+        XCTAssertEqual(HTTPClient.parseURLRule("example.com/a").url, "https://example.com/a")
+    }
+
+    /// 相对地址补全不能吃掉尾随请求选项。
+    func testParseURLRuleKeepsOptionsWhenResolvingRelative() {
+        let parsed = HTTPClient.parseURLRule(
+            "forum.php?fid=2,{\"webView\":true}",
+            base: "https://bbs.example.com/index.php"
+        )
+        XCTAssertEqual(parsed.url, "https://bbs.example.com/forum.php?fid=2")
+        XCTAssertTrue(parsed.options.webView)
+    }
     // MARK: 求值超时保护
 
     /// 死循环脚本必须限时返回 nil，引擎毒化后不再占用线程。

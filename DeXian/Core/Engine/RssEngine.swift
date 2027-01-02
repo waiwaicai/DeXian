@@ -29,7 +29,7 @@ final class RssEngine {
         target = RuleUtil.resolveJSSegments(target) { script, initial in
             js.evaluateString(script, result: initial)
         }
-        let parsed = HTTPClient.parseURLRule(target)
+        let parsed = HTTPClient.parseURLRule(target, base: source.url)
         var options = parsed.options
         options.method = options.method.isEmpty ? "GET" : options.method
 
@@ -106,7 +106,7 @@ final class RssEngine {
             target = RuleUtil.resolveJSSegments(target) { script, initial in
                 js.evaluateString(script, result: initial)
             }
-            let parsed = HTTPClient.parseURLRule(target)
+            let parsed = HTTPClient.parseURLRule(target, base: baseUrl)
             let resolved = RuleUtil.absoluteURL(parsed.url, base: baseUrl)
             guard !resolved.isBlank, resolved != baseUrl else { return nil }
             return resolved
@@ -214,7 +214,7 @@ final class RssEngine {
         target = RuleUtil.resolveJSSegments(target) { script, initial in
             js.evaluateString(script, result: initial)
         }
-        let parsed = HTTPClient.parseURLRule(target)
+        let parsed = HTTPClient.parseURLRule(target, base: source.url)
         var options = parsed.options
         options.method = options.method.isEmpty ? "GET" : options.method
 
@@ -253,13 +253,13 @@ final class RssEngine {
         // 地址类字段只取第一条（对齐 Legado 的 isUrl 分支）：多条命中时
         // 用换行拼起来的字符串根本不是地址。
         let rawLink = analyzer.firstString(source.ruleLink).trimmed
-        let parsedLink = HTTPClient.parseURLRule(rawLink)
+        let parsedLink = HTTPClient.parseURLRule(rawLink, base: baseUrl)
         let link = parsedLink.url.trimmed
         guard !title.isEmpty || !link.isEmpty else { return nil }
         // 只有链接没标题时，用链接末段兜底
         let finalTitle = title.isEmpty ? (URL(string: link)?.lastPathComponent ?? link) : title
 
-        let image = HTTPClient.parseURLRule(analyzer.firstString(source.ruleImage)).url
+        let image = HTTPClient.parseURLRule(analyzer.firstString(source.ruleImage), base: baseUrl).url
         let absoluteLink = RuleUtil.absoluteURL(link, base: baseUrl)
         // webView 标记要跟着条目走：正文页据此直接交给 WebView，
         // 不再先发一次注定失败的 HTTP 请求。
@@ -326,7 +326,7 @@ final class RssEngine {
         target = RuleUtil.resolveJSSegments(target) { script, initial in
             js.evaluateString(script, result: initial)
         }.trimmed
-        let parsed = HTTPClient.parseURLRule(target)
+        let parsed = HTTPClient.parseURLRule(target, base: raw)
         return parsed.url.trimmed
     }
 

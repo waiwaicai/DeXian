@@ -313,7 +313,12 @@ final class HTTPClient {
     /// 键名不加引号（`{webView:true}`）、字符串用单引号
     /// （`{credentials:'omit'}`）、引号是全角（`{webView:“true”}`）、
     /// 甚至塞变量（`{bookId:BID}`）。宽容解析见 `optionObject(from:)`。
-    static func parseURLRule(_ rule: String) -> (url: String, options: HTTPRequestOptions) {
+    /// 解析地址规则：切出尾随选项，并把相对地址按 base 补全。
+    ///
+    /// base 必须在这里传进来：Discuz 论坛源写 forum.php?mod=... 这类
+    /// 无前导斜杠的相对地址，先补 https:// 会变成 https://forum.php?...，
+    /// 之后再交给 absoluteURL 已经带上协议、无法再修正，请求直接 DNS 失败。
+    static func parseURLRule(_ rule: String, base: String? = nil) -> (url: String, options: HTTPRequestOptions) {
         var text = rule.trimmingCharacters(in: .whitespacesAndNewlines)
         var options = HTTPRequestOptions()
         guard !text.isEmpty else { return (text, options) }
@@ -346,6 +351,7 @@ final class HTTPClient {
                   !text.hasPrefix("data:"),
                   !text.hasPrefix("javascript:"),
                   !text.hasPrefix("mailto:"),
+                  (base ?? "").isEmpty,
                   let host = URLComponents(string: "https://" + text)?.host,
                   !host.isEmpty {
             text = "https://" + text
@@ -360,7 +366,13 @@ final class HTTPClient {
             // 界面表现就是「目录获取失败」）。
             text = split.url
         }
-        return (text.trimmingCharacters(in: .whitespacesAndNewlines), options)
+        var final = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let base, !base.isEmpty, !final.isEmpty,
+           !final.lowercased().hasPrefix("http://"), !final.lowercased().hasPrefix("https://"),
+           !final.hasPrefix("data:"), !final.hasPrefix("javascript:"), !final.hasPrefix("mailto:") {
+            final = RuleUtil.absoluteURL(final, base: base)
+        }
+        return (final, options)
     }
 
     /// 从规则里切出「地址 + 尾随选项」。
