@@ -203,13 +203,17 @@ enum RuleUtil {
     /// 相对地址拼接（不含百分号编码，编码统一在 absoluteURL 收口）
     private static func resolveRelativeURL(_ value: String, base: String?) -> String {
         if value.hasPrefix("//") {
-            if let scheme = base.flatMap({ URL(string: $0)?.scheme }) {
+            if let scheme = base.flatMap({ URL(string: sanitizeURL($0))?.scheme }) {
                 return scheme + ":" + value
             }
             return "https:" + value
         }
         if hasScheme(value) { return value }
-        guard let base, !base.isEmpty else { return value }
+        guard let rawBase = base, !rawBase.isEmpty else { return value }
+        // base 也可能含中文 / emoji（书源入口写成 https://host#♤yc 这类备注），
+        // 裸 URL(string:) 直接返回 nil，相对地址就会原样返回、请求打到
+        // https://comic-1403734.html 这种不存在的主机上。先编码再解析。
+        let base = sanitizeURL(rawBase)
 
         // 支持书源里的 {{page}} 之类占位符已经替换后的普通路径
         if value.hasPrefix("#") {

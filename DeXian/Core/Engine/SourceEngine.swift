@@ -743,7 +743,7 @@ final class SourceEngine {
 
 
 
-        let parsed = HTTPClient.parseURLRule(resolved)
+        let parsed = HTTPClient.parseURLRule(resolved, base: source.url)
 
         var options = parsed.options
 
@@ -816,6 +816,14 @@ final class SourceEngine {
 
 
         let js = makeJSEngine(content: nil, bookInfo: bookInfo, chapterInfo: [:], title: "")
+        // 详情规则里的 book.bookUrl 必须是当前书籍地址：漫画源用它从
+
+        // /comic/4165 抠出 id 再拼目录 API，缺失时 bookid= 为空、目录恒获取失败。
+
+        // 搜索进入详情时 bookInfo 字典是空的，只能由这里兜住。
+
+        if !bookUrl.trimmed.isEmpty { js.host.bookUrl = bookUrl }
+
 
 
 
@@ -1353,7 +1361,7 @@ final class SourceEngine {
 
 
 
-        let parsed = HTTPClient.parseURLRule(target)
+        let parsed = HTTPClient.parseURLRule(target, base: source.url)
 
 
 
@@ -1745,7 +1753,7 @@ final class SourceEngine {
 
 
 
-        let parsed = HTTPClient.parseURLRule(target)
+        let parsed = HTTPClient.parseURLRule(target, base: source.url)
 
 
 
@@ -1959,7 +1967,7 @@ final class SourceEngine {
 
 
 
-        let parsed = HTTPClient.parseURLRule(target)
+        let parsed = HTTPClient.parseURLRule(target, base: source.url)
 
 
 
@@ -2303,7 +2311,7 @@ final class SourceEngine {
         let js = makeJSEngine(content: nil, bookInfo: bookInfo, chapterInfo: chapterInfo, title: "")
         let analyzer = makeAnalyzer(content: nil, baseUrl: chapterUrl, js: js)
         let target = analyzer.interpolate(chapterUrl)
-        let parsed = HTTPClient.parseURLRule(target)
+        let parsed = HTTPClient.parseURLRule(target, base: source.url)
         // 章节地址本身直接就是图片：原样返回，不再把它当 HTML 下载。
         if Self.isDirectMediaURL(parsed.url, extensions: Self.imageExtensions) {
             return [RuleUtil.absoluteURL(parsed.url, base: chapterUrl.nilIfBlank ?? source.url)]
@@ -2687,7 +2695,7 @@ final class SourceEngine {
 
 
 
-        let parsed = HTTPClient.parseURLRule(target)
+        let parsed = HTTPClient.parseURLRule(target, base: source.url)
 
 
 

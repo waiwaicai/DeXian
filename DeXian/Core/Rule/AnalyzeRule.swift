@@ -308,7 +308,19 @@ final class AnalyzeRule {
     /// 若把多条匹配用换行拼起来，会得到一段根本无法访问的地址，
     /// 因此这些调用点必须走这里，而不是 string()。
     func firstString(_ rule: String?) -> String {
-        stringList(rule).first ?? ""
+        guard let rule, !rule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+        for branch in RuleSyntax.splitTopLevel(rule, separator: "||", protectJavaScript: true) {
+            let value = evaluateRule(branch, elements: false)
+            let strings = (paragraphs ? value.paragraphStrings : value.strings)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            // 单条字符串结果**不再按换行拆分**：地址规则常写成
+            // 地址,{ "method": "POST", "body": … } 的多行 JSON 选项，
+            // 拆行后 first 只剩第一行「地址,{」，选项整段丢失，
+            // POST 退化成 GET，目录 / 正文恒获取失败。
+            if let first = strings.first { return first }
+        }
+        return ""
     }
 
     func stringList(_ rule: String?) -> [String] {

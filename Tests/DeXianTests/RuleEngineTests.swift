@@ -3812,12 +3812,13 @@ final class RssTests: XCTestCase {
         let analyzer = SourceEngine.makeAnalyzer(
             content: html, baseUrl: "https://example.com/", js: js, bookInfo: [:], chapterInfo: [:]
         )
-        let value = analyzer.string("li a\n<js>let out = [];for (item of result){ out.push(String(item)); }out.join('|');</js>")
-        XCTAssertTrue(value.contains("/a"))
-        XCTAssertTrue(value.contains("/b"))
-        XCTAssertEqual(analyzer.string("li a\n<js>[...result].length;</js>"), "2")
+        let joined = analyzer.listItems("li a\n<js>let out = [];for (item of result){ out.push(String(item)); }out.join('|');</js>")
+        let text = RuleUtil.asString(joined.first) ?? ""
+        XCTAssertTrue(text.contains("/a"))
+        XCTAssertTrue(text.contains("/b"))
+        let counted = analyzer.listItems("li a\n<js>String([...result].length);</js>")
+        XCTAssertEqual(RuleUtil.asString(counted.first), "2")
     }
-
     /// Java List 模拟对象既要保留 size()/get(i)，也要支持 for...of。
     func testJavaListEmulationIsIterable() {
         let js = JSEngine()
@@ -3871,6 +3872,29 @@ final class RssTests: XCTestCase {
         )
         XCTAssertEqual(parsed.url, "https://bbs.example.com/forum.php?fid=2")
         XCTAssertTrue(parsed.options.webView)
+    }
+    /// 源入口带非 ASCII 备注（https://host#♤yc）时，相对地址仍要正确补全：
+    /// 裸 URL(string:) 对这类 base 返回 nil，旧实现会把 /comic-1.html 原样返回。
+    func testAbsoluteURLResolvesAgainstNonASCIIBase() {
+        XCTAssertEqual(
+            RuleUtil.absoluteURL("/comic-1403734.html", base: "https://www.manmanapp.com#♤yc"),
+            "https://www.manmanapp.com/comic-1403734.html"
+        )
+        XCTAssertEqual(
+            RuleUtil.absoluteURL("comic-1.html", base: "https://www.manmanapp.com/#备注"),
+            "https://www.manmanapp.com/comic-1.html"
+        )
+    }
+    /// 地址规则写成多行 JSON 选项时，firstString 不能按换行截断：
+    /// 漫漫漫画的目录地址是 地址,{ 换行 method:POST 换行 body:… }，
+    /// 截断后只剩「地址,{」，POST 退化成 GET，目录恒获取失败。
+    func testFirstStringKeepsMultilineURLOptions() {
+        let rule = "https://example.com/api.html,{\n\"method\": \"POST\",\n\"body\": \"id={{1+1}}\"}"
+        let analyzer = AnalyzeRule(content: "")
+        let parsed = HTTPClient.parseURLRule(analyzer.firstString(rule))
+        XCTAssertEqual(parsed.url, "https://example.com/api.html")
+        XCTAssertEqual(parsed.options.method, "POST")
+        XCTAssertEqual(parsed.options.body, "id=2")
     }
     // MARK: 求值超时保护
 
