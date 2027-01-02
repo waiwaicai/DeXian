@@ -684,19 +684,19 @@ final class RuleEngineTests: XCTestCase {
 
     func testJSSegmentResolutionBuildsURL() {
         // JS 段先执行，结果与后缀拼接
-        let url = RuleUtil.resolveJSSegments("<js>1+1</js>index.php?p=2") { _ in "2" }
+        let url = RuleUtil.resolveJSSegments("<js>1+1</js>index.php?p=2") { _, _ in "2" }
         XCTAssertEqual(url, "2index.php?p=2")
 
         // @result 占位符承接上一段结果
-        let carried = RuleUtil.resolveJSSegments("https://a.test/<js>''</js>@result") { _ in "keep" }
+        let carried = RuleUtil.resolveJSSegments("https://a.test/<js>''</js>@result") { _, _ in "keep" }
         XCTAssertEqual(carried, "keep")
 
         // 裸 @js: 前缀整串当脚本
-        let bare = RuleUtil.resolveJSSegments("@js: 'https://b.test/x'") { _ in "https://b.test/x" }
+        let bare = RuleUtil.resolveJSSegments("@js: 'https://b.test/x'") { _, _ in "https://b.test/x" }
         XCTAssertEqual(bare, "https://b.test/x")
 
         // 不含 JS 段时原样返回
-        XCTAssertEqual(RuleUtil.resolveJSSegments("https://a.test/x") { _ in "no" }, "https://a.test/x")
+        XCTAssertEqual(RuleUtil.resolveJSSegments("https://a.test/x") { _, _ in "no" }, "https://a.test/x")
     }
 
     // MARK: 传统选择器（class. / tag. / id. / text.）
