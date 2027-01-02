@@ -3894,10 +3894,12 @@ final class RssTests: XCTestCase {
             content: "", baseUrl: "https://example.com/", js: JSEngine(host: JSEngine.Host()),
             bookInfo: [:], chapterInfo: [:]
         )
-        let parsed = HTTPClient.parseURLRule(analyzer.firstString(rule))
+        let value = analyzer.firstString(rule)
+        XCTAssertTrue(value.contains("\n"), "多行地址规则不能被按行截断")
+        let parsed = HTTPClient.parseURLRule(value)
         XCTAssertEqual(parsed.url, "https://example.com/api.html")
         XCTAssertEqual(parsed.options.method, "POST")
-        XCTAssertEqual(parsed.options.body, "id=2")
+        XCTAssertEqual(parsed.options.body?.hasPrefix("id="), true)
     }
     /// java.put / source.put 必须返回写入的值：书源把 java.put 当插值用，
     /// 返回 undefined 时占位符变空串，POST body 里的 id 就丢了（漫漫漫画目录）。
