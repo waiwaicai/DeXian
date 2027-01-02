@@ -159,6 +159,20 @@ function __dxWrapList(items) {
       }
     };
   };
+  // for (var i in list) 只允许枚举下标。
+  //
+  // Java List / jsoup Elements 在 legado(Rhino) 里就是按下标遍历的，
+  // 而这里所有辅助方法都是**可枚举**自有属性：for...in 走完下标后会
+  // 继续吐出 __isJavaList / length / size / text 这些名字，脚本里的
+  //     a[i].text()
+  // 立刻抛 TypeError: a[i].text is not a function，整条规则作废。
+  // 表现就是「发现里打不开、分类一片空白」（实测永恒小说 / 思路客 /
+  // 永远漫画等一批源全挂在这行）。这里与 JS 数组对齐：
+  // 下标可枚举，length 与全部辅助方法不可枚举。
+  for (var name in list) {
+    if (/^[0-9]+$/.test(name)) { continue; }
+    Object.defineProperty(list, name, { enumerable: false });
+  }
   __dxRebuildList(list, data);
   return list;
 }

@@ -2580,6 +2580,29 @@ final class RssTests: XCTestCase {
         XCTAssertTrue(page.controls.isEmpty)
     }
 
+    /// 脚本型发现规则常以 list.join("&&") 收尾，且地址里带 {{page}}。
+    /// 只按换行切、或见到花括号就整段跳过，都会让发现页只剩一个假「全部」。
+    func testExplorePageSplitsAmpersandEntriesWithPagePlaceholder() {
+        let raw = "全部小说::http://a.test/mulu/&&玄幻::http://a.test/1_{{page}}.html"
+        let page = ExplorePage.parse(raw)
+        XCTAssertEqual(page.categories.count, 2)
+        XCTAssertEqual(page.categories.first?.title, "全部小说")
+        XCTAssertEqual(page.categories.first?.url, "http://a.test/mulu/")
+        XCTAssertEqual(page.categories.last?.url, "http://a.test/1_{{page}}.html")
+    }
+
+    /// 发现分类大量写成 JS 对象字面量（单引号 / 键名不带引号），
+    /// 严格 JSON 解析会静默失败，发现页就只剩「该分类暂无内容」。
+    func testExplorePageParsesJavaScriptLiteralList() {
+        let raw = "[{title:'爽文',url:'https://a.test/tags?id=1&page={{page}}',style:{layout_flexGrow: 1}},"
+            + "{title:'虐心',url:'https://a.test/tags?id=2'}]"
+        let page = ExplorePage.parse(raw)
+        XCTAssertEqual(page.categories.count, 2)
+        XCTAssertEqual(page.categories.first?.title, "爽文")
+        XCTAssertEqual(page.categories.first?.url, "https://a.test/tags?id=1&page={{page}}")
+        XCTAssertEqual(page.categories.last?.title, "虐心")
+    }
+
     /// 单条裸地址兜底成「全部」入口：整页不能一条都点不动
     func testExplorePageFallsBackToSingleEntry() {
         let page = ExplorePage.parse("https://a.test/list/1.html")
@@ -3851,6 +3874,20 @@ final class RssTests: XCTestCase {
         let counted = analyzer.listItems("li a\n<js>String([...result].length);</js>")
         XCTAssertEqual(RuleUtil.asString(counted.first), "2")
     }
+    /// for (var i in result) 是 legado 源遍历节点列表的老写法。
+    /// 辅助方法若可枚举，for...in 会枚举到 size/text 等方法名，
+    /// result[i].text() 立刻抛 TypeError，整条发现规则作废。
+    func testJSResultNodeListSupportsForIn() {
+        let html = "<ul><li><a href='/a'>A</a></li><li><a href='/b'>B</a></li></ul>"
+        let js = JSEngine(host: JSEngine.Host())
+        let analyzer = SourceEngine.makeAnalyzer(
+            content: html, baseUrl: "https://example.com/", js: js, bookInfo: [:], chapterInfo: [:]
+        )
+        let rule = "li a\n<js>var out = [];for (var i in result){ out.push(result[i].text()); }out.join('|');</js>"
+        let joined = analyzer.listItems(rule)
+        XCTAssertEqual(RuleUtil.asString(joined.first), "A|B")
+    }
+
     /// Java List 模拟对象既要保留 size()/get(i)，也要支持 for...of。
     func testJavaListEmulationIsIterable() {
         let js = JSEngine()

@@ -58,8 +58,7 @@ func asDict(_ any: Any?) -> [String: Any]? {
         return result.isEmpty ? nil : result
     }
     if let text = any as? String,
-       let data = text.data(using: .utf8),
-       let object = try? JSONSerialization.jsonObject(with: data) {
+       let object = text.jsonObject {
         return asDict(object)
     }
     return nil
@@ -69,8 +68,7 @@ func asArray(_ any: Any?) -> [Any]? {
     if let value = any as? [Any] { return value }
     if let value = any as? NSArray { return value.map { $0 } }
     if let text = any as? String,
-       let data = text.data(using: .utf8),
-       let object = try? JSONSerialization.jsonObject(with: data) {
+       let object = text.jsonObject {
         return asArray(object)
     }
     return nil
@@ -194,6 +192,23 @@ extension String {
     /// 解析 JSON 字符串，失败返回 nil。
     var jsonObject: Any? {
         guard let data = data(using: .utf8) else { return nil }
+        if let object = try? JSONSerialization.jsonObject(with: data) { return object }
+        return relaxedJSONObject
+    }
+
+    /// 书源里的「JSON」大量其实是 JS 对象字面量：键名不加引号、字符串用单引号。
+    ///
+    /// 发现分类整段就是这种写法的源非常多（POPO / PO18 / 镜文学 / 青花鱼 /
+    /// 海棠文学 / 饭饭论坛 …）。严格解析失败后没有任何报错，界面表现就是
+    /// 「发现里打不开、该分类暂无内容」。这里复用 URL 选项那套改写器兜底。
+    ///
+    /// 只在文本确实像容器（以 [ 或 { 开头）时才改写：规则输出常常是整页 HTML，
+    /// 对它们逐字符扫一遍纯属浪费。
+    var relaxedJSONObject: Any? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("[") || trimmed.hasPrefix("{") else { return nil }
+        let rewritten = HTTPClient.jsonObjectText(trimmed)
+        guard rewritten != trimmed, let data = rewritten.data(using: .utf8) else { return nil }
         return try? JSONSerialization.jsonObject(with: data)
     }
 }

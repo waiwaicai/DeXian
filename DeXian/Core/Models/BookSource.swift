@@ -424,7 +424,10 @@ struct BookSource: Codable, Hashable, Identifiable {
     /// 把 "玄幻::/xuanhuan\n都市::/dushi" 这种写法转成标准 JSON 数组。
     private static func buildCategories(from text: String) -> String {
         var items: [[String: Any]] = []
-        for line in text.components(separatedBy: .newlines) {
+        // 与 ExplorePage.parse 保持一致：换行和 && 都是条目分隔符。
+        let lines = text.components(separatedBy: "&&")
+            .flatMap { $0.components(separatedBy: .newlines) }
+        for line in lines {
             let trimmedLine = line.trimmed
             guard !trimmedLine.isEmpty else { continue }
             let parts = trimmedLine.components(separatedBy: "::")
@@ -511,9 +514,14 @@ struct ExplorePage {
         // "标题::地址" 逐行：Legado 的历史写法，没有 JSON 结构
         if let text = asString(raw), !text.trimmed.isEmpty, text.trimmed.hasPrefix("[") == false {
             let trimmed = text.trimmed
-            if trimmed.contains("::"), !trimmed.contains("{") {
+            if trimmed.contains("::"), !trimmed.hasPrefix("{") {
                 var categories: [ExploreCategory] = []
-                for line in trimmed.components(separatedBy: .newlines) {
+                // Legado 的条目分隔符有两种：换行与 &&。
+                // 脚本型发现规则大量以 list.join("&&") 收尾，只按换行切
+                // 会把整串当成一条地址，发现页只剩一个点不动的「全部」。
+                let lines = trimmed.components(separatedBy: "&&")
+                    .flatMap { $0.components(separatedBy: .newlines) }
+                for line in lines {
                     let value = line.trimmed
                     guard !value.isEmpty, value.contains("::") else { continue }
                     let parts = value.components(separatedBy: "::")
