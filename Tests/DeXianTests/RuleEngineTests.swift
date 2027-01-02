@@ -3890,7 +3890,10 @@ final class RssTests: XCTestCase {
     /// 截断后只剩「地址,{」，POST 退化成 GET，目录恒获取失败。
     func testFirstStringKeepsMultilineURLOptions() {
         let rule = "https://example.com/api.html,{\n\"method\": \"POST\",\n\"body\": \"id={{1+1}}\"}"
-        let analyzer = AnalyzeRule(content: "")
+        let analyzer = SourceEngine.makeAnalyzer(
+            content: "", baseUrl: "https://example.com/", js: JSEngine(host: JSEngine.Host()),
+            bookInfo: [:], chapterInfo: [:]
+        )
         let parsed = HTTPClient.parseURLRule(analyzer.firstString(rule))
         XCTAssertEqual(parsed.url, "https://example.com/api.html")
         XCTAssertEqual(parsed.options.method, "POST")
