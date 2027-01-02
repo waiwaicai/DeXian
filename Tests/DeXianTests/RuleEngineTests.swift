@@ -3767,6 +3767,90 @@ final class RssTests: XCTestCase {
         XCTAssertEqual((items.first as? HTMLNode)?.attribute("href"), "/c1")
     }
 
+    /// java.setContent 必须换掉当前文档：图集源普遍先拼接筛选后的片段，
+    /// 再用 java.getElements 在新文档上取节点（EliteBabes / 小黄书套图）。
+    func testSetContentRebindsGetElements() {
+        let page = "<html><body><a href='/old'>旧</a></body></html>"
+        let js = JSEngine(host: JSEngine.Host())
+        let analyzer = SourceEngine.makeAnalyzer(
+            content: page, baseUrl: "https://example.com/", js: js, bookInfo: [:], chapterInfo: [:]
+        )
+        let script = "<js>java.setContent('<ul><li><a href=\"/n1\">新1</a></li><li><a href=\"/n2\">新2</a></li></ul>');java.getElements('li a');</js>"
+        let items = analyzer.listItems(script)
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual((items.first as? HTMLNode)?.attribute("href"), "/n1")
+    }
+
+    /// setContent 之后单参数 java.getString 也要落在新内容上。
+    func testSetContentRebindsSingleArgumentGetString() {
+        let page = "<html><body><h1>旧标题</h1></body></html>"
+        let js = JSEngine(host: JSEngine.Host())
+        let analyzer = SourceEngine.makeAnalyzer(
+            content: page, baseUrl: "https://example.com/", js: js, bookInfo: [:], chapterInfo: [:]
+        )
+        let value = analyzer.string("<js>java.setContent('<h1>新标题</h1>');java.getString('h1@text');</js>")
+        XCTAssertEqual(value, "新标题")
+    }
+
+    /// 覆盖内容不能泄漏到下一个条目：换了内容的求值必须回到自己的内容。
+    func testSetContentDoesNotLeakToNextItem() {
+        let js = JSEngine(host: JSEngine.Host())
+        let first = SourceEngine.makeAnalyzer(
+            content: "<h1>第一条</h1>", baseUrl: "https://example.com/", js: js, bookInfo: [:], chapterInfo: [:]
+        )
+        _ = first.string("<js>java.setContent('<h1>覆盖</h1>');java.getString('h1@text');</js>")
+        let second = SourceEngine.makeAnalyzer(
+            content: "<h1>第二条</h1>", baseUrl: "https://example.com/", js: js, bookInfo: [:], chapterInfo: [:]
+        )
+        XCTAssertEqual(second.string("<js>java.getString('h1@text');</js>"), "第二条")
+    }
+    /// 规则链把节点列表交给 JS 时 result 必须可迭代：
+    /// for (item of result) 是图集 / 漫画源的标准写法（语料 144 处）。
+    func testJSResultNodeListIsIterable() {
+        let html = "<ul><li><a href='/a'>A</a></li><li><a href='/b'>B</a></li></ul>"
+        let js = JSEngine(host: JSEngine.Host())
+        let analyzer = SourceEngine.makeAnalyzer(
+            content: html, baseUrl: "https://example.com/", js: js, bookInfo: [:], chapterInfo: [:]
+        )
+        let value = analyzer.string("li a\n<js>let out = [];for (item of result){ out.push(String(item)); }out.join('|');</js>")
+        XCTAssertTrue(value.contains("/a"))
+        XCTAssertTrue(value.contains("/b"))
+        XCTAssertEqual(analyzer.string("li a\n<js>[...result].length;</js>"), "2")
+    }
+
+    /// Java List 模拟对象既要保留 size()/get(i)，也要支持 for...of。
+    func testJavaListEmulationIsIterable() {
+        let js = JSEngine()
+        let count = js.evaluate("var n = 0; for (x of __dxWrapList([1,2,3])) { n += x; } n;")
+        XCTAssertEqual(RuleUtil.asString(count), "6")
+        let size = js.evaluate("__dxWrapList([1,2,3]).size()")
+        XCTAssertEqual(RuleUtil.asString(size), "3")
+    }
+    /// CSS 选择器必须把根节点自身算进候选（对齐 jsoup Collector）。
+    /// 列表项本身就是目标标签时（条目是 a、字段规则写 a@title），
+    /// 排除根节点会让标题 / 链接 / 封面整片为空。
+    func testCSSSelectorMatchesRootElementItself() {
+        let document = HTMLParser.parse("<div><a href='/x' title='标题'>正文</a><img src='/p.jpg'></div>")
+        guard let anchor = CSSSelector.select("a", in: document).first,
+              let image = CSSSelector.select("img", in: document).first else {
+            return XCTFail("样例页面解析失败")
+        }
+        XCTAssertEqual(CSSSelector.select("a", in: anchor).count, 1)
+        XCTAssertEqual(CSSSelector.select("a", in: anchor).first?.attribute("href"), "/x")
+        XCTAssertEqual(CSSSelector.select("img", in: image).count, 1)
+    }
+    /// java.getElements 必须支持规则运算符：论坛源写
+    /// java.getElements('class.murl||class.list') 做兜底选择。
+    func testJSGetElementsSupportsRuleFallback() {
+        let html = "<div><a class='murl' href='/t1'>帖1</a><a class='murl' href='/t2'>帖2</a></div>"
+        let js = JSEngine(host: JSEngine.Host())
+        let analyzer = SourceEngine.makeAnalyzer(
+            content: html, baseUrl: "https://example.com/", js: js, bookInfo: [:], chapterInfo: [:]
+        )
+        let items = analyzer.listItems("<js>java.getElements('class.nonexistent||class.murl');</js>")
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual((items.first as? HTMLNode)?.attribute("href"), "/t1")
+    }
     // MARK: 求值超时保护
 
     /// 死循环脚本必须限时返回 nil，引擎毒化后不再占用线程。

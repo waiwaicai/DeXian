@@ -3339,7 +3339,19 @@ final class SourceEngine {
 
             // 实测 3732 条规则读 src。
 
-            js?.src = JSEngine.ruleContentString(current)
+            // java.setContent 只在内容未切换时继续生效：换了内容说明
+
+            // 规则链已经走到新的分析器，旧的覆盖内容必须失效。
+
+            if let js, !JSEngine.isSameContent(js.lastEvalContent, current) {
+
+                js.contentOverride = nil
+
+            }
+
+            js?.lastEvalContent = current
+
+            js?.src = JSEngine.ruleContentString(js?.contentOverride ?? current)
 
             return js?.evaluate(script)
 
@@ -3401,7 +3413,7 @@ final class SourceEngine {
 
             guard let js else { return "" }
 
-            guard let base = target ?? analyzerContent ?? (js.src.isEmpty ? nil : js.src) else { return "" }
+            guard let base = target ?? js.contentOverride ?? analyzerContent ?? (js.src.isEmpty ? nil : js.src) else { return "" }
 
             return SourceEngine.makeAnalyzer(
 
@@ -3423,7 +3435,7 @@ final class SourceEngine {
 
             guard let js else { return [] }
 
-            guard let base = target ?? analyzerContent ?? (js.src.isEmpty ? nil : js.src) else { return [] }
+            guard let base = target ?? js.contentOverride ?? analyzerContent ?? (js.src.isEmpty ? nil : js.src) else { return [] }
 
             return SourceEngine.makeAnalyzer(
 
@@ -3438,6 +3450,46 @@ final class SourceEngine {
                 chapterInfo: chapterInfo
 
             ).stringList(rule)
+
+        }
+
+        // java.setContent(html)：把当前内容换成脚本给出的新文档，
+
+        // 后续 java.getElements / java.getString 单参数调用都落在它上面。
+
+        js.host.setContent = { [weak js] value in
+
+            guard let js else { return }
+
+            js.contentOverride = value
+
+            js.src = JSEngine.ruleContentString(value)
+
+        }
+
+        // java.getElements / java.getElement 与 java.getString 走同一套规则语义：
+
+        // 支持 || 兜底、&& 合并、{{ }} 插值和 @js: 段，并落在 setContent 后的内容上。
+
+        js.host.resolveElements = { [weak js] rule in
+
+            guard let js else { return [] }
+
+            guard let base = js.contentOverride ?? analyzerContent ?? (js.src.isEmpty ? nil : js.src) else { return [] }
+
+            return SourceEngine.makeAnalyzer(
+
+                content: base,
+
+                baseUrl: js.host.baseUrl,
+
+                js: js,
+
+                bookInfo: bookInfo,
+
+                chapterInfo: chapterInfo
+
+            ).listItems(rule).compactMap { $0 as? HTMLNode }
 
         }
 

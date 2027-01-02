@@ -147,6 +147,18 @@ function __dxWrapList(items) {
     },
     toString: function () { return data.join(','); }
   };
+  // for (item of result) / [...result] / Array.from 都要求可迭代。
+  // Java List 模拟对象只有下标和 length，缺 Symbol.iterator 时这类写法
+  // 抛 "{} is not iterable"，整条规则静默作废（实测语料 144 处 for...of）。
+  list[Symbol.iterator] = function () {
+    var cursor = 0;
+    return {
+      next: function () {
+        if (cursor < data.length) { return { value: data[cursor++], done: false }; }
+        return { value: undefined, done: true };
+      }
+    };
+  };
   __dxRebuildList(list, data);
   return list;
 }

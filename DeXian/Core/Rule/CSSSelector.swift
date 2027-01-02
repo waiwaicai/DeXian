@@ -543,6 +543,10 @@ enum CSSSelector {
 
     private static func allElements(in root: HTMLNode) -> [HTMLNode] {
         var result: [HTMLNode] = []
+        // 根节点自身也参与匹配（对齐 jsoup Collector：root 先入 Accumulator）。
+        // 列表项常常就是字段选择器要的那个标签：条目是 a 时 ruleTitle 写 a@title、
+        // 条目是 img 时 ruleImage 写 img@src。排除根节点会让这些字段整片为空。
+        if root.isElement { result.append(root) }
         var stack: [HTMLNode] = root.children.reversed()
         while let node = stack.popLast() {
             if node.isElement { result.append(node) }

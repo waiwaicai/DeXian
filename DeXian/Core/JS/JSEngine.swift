@@ -42,6 +42,9 @@ final class JSEngine {
         var resolveString: ((String, Any?, Bool) -> String)?
         var resolveStringList: ((String, Any?, Bool) -> [String])?
         var setContent: ((Any?) -> Void)?
+        /// java.getElements 走规则引擎：规则里的 || 兜底、&& 合并、{{ }} 插值
+        /// 与 @js: 段都要生效（Legado JsExtensions.getElements 即 AnalyzeRule.getElements）。
+        var resolveElements: ((String) -> [HTMLNode])?
         var document: HTMLNode?
         var bookInfo: [String: String] = [:]
         var chapterInfo: [String: String] = [:]
@@ -134,6 +137,15 @@ final class JSEngine {
     var page: Int = 1
     var result: Any?
     var src: String = ""
+
+    /// java.setContent 之后的当前内容（对齐 Legado AnalyzeRule.setContent）。
+    ///
+    /// 图集 / 漫画源大量写 java.setContent(html) 紧接 java.getElements(...)：
+    /// 先把上一步筛出的片段拼成新文档，再在新文档上取节点。宿主回调缺失时
+    /// setContent 是空操作，getElements 仍落在整页上，列表恒空或只剩一条。
+    var contentOverride: Any?
+    /// 上一次 JS 求值所在的内容，用于判断 setContent 是否继续生效。
+    var lastEvalContent: Any?
 
     /// 普通 UA 与 WebView UA。
     ///
@@ -668,6 +680,14 @@ final class JSEngine {
         return RuleUtil.asString(content) ?? ""
     }
 
+    /// 内容是否同一份：字符串按值比，节点按引用比。
+    static func isSameContent(_ lhs: Any?, _ rhs: Any?) -> Bool {
+        if lhs == nil && rhs == nil { return true }
+        if let left = lhs as? String, let right = rhs as? String { return left == right }
+        if let left = lhs as? HTMLNode, let right = rhs as? HTMLNode { return left === right }
+        return false
+    }
+
     /// 求值一次登录检查脚本：脚本里的 `result` 是**响应对象**。
     ///
     /// 对齐 Legado 的 `evalJS(loginCheckJs, strResponse)`。
@@ -953,14 +973,24 @@ final class JSEngine {
         }
         java.setObject(getStringList, forKeyedSubscript: "getStringList" as NSString)
 
-        let setContent: @convention(block) (JSValue) -> Void = { [weak self] content in
+        // 两参形态 java.setContent(content, baseUrl)：论坛源用它同时换文档和
+        // 相对地址基准（Legado AnalyzeRule.setContent 的重载）。
+        let setContent: @convention(block) (JSValue, JSValue) -> Void = { [weak self] content, baseURL in
             let value: Any? = (content.isUndefined || content.isNull) ? nil : JSEngine.swiftValue(content)
+            if !baseURL.isUndefined, !baseURL.isNull, let base = baseURL.toString(), !base.isEmpty {
+                self?.host.baseUrl = base
+            }
             self?.host.setContent?(value)
         }
         java.setObject(setContent, forKeyedSubscript: "setContent" as NSString)
 
         let getElement: @convention(block) (String) -> JSValue = { [weak self] rule in
-            guard let self, let document = self.currentDocument() else { return JSValue() }
+            guard let self else { return JSValue() }
+            if let resolve = self.host.resolveElements {
+                guard let first = resolve(rule).first else { return JSValue() }
+                return self.wrapElement(first)
+            }
+            guard let document = self.currentDocument() else { return JSValue() }
             guard let first = self.selectNodes(rule, in: document).first else {
                 return JSValue()
             }
@@ -970,7 +1000,11 @@ final class JSEngine {
 
         // 同样返回 List 语义：书源写 java.getElements(..).size() / .get(i)。
         let getElements: @convention(block) (String) -> JSValue = { [weak self] rule in
-            guard let self, let context = self.context, let document = self.currentDocument() else { return JSValue() }
+            guard let self, let context = self.context else { return JSValue() }
+            if let resolve = self.host.resolveElements {
+                return JSEngine.makeElementListValue(resolve(rule), engine: self, in: context)
+            }
+            guard let document = self.currentDocument() else { return JSValue() }
             let nodes = self.selectNodes(rule, in: document)
             return JSEngine.makeElementListValue(nodes, engine: self, in: context)
         }
@@ -1862,6 +1896,11 @@ final class JSEngine {
     }
 
     private func currentDocument() -> HTMLNode? {
+        if let override = contentOverride {
+            if let node = override as? HTMLNode { return node }
+            let text = JSEngine.ruleContentString(override)
+            return text.isEmpty ? nil : HTMLParser.parse(text)
+        }
         if let document = host.document { return document }
         if !src.isEmpty { return HTMLParser.parse(src) }
         return nil
