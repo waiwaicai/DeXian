@@ -99,7 +99,7 @@ final class HTTPClient {
     }
 
     /// 组装 URLRequest（异步 / 同步共用，保证两条路径行为一致）
-    private static func buildRequest(
+    static func buildRequest(
         urlString: String,
         options: HTTPRequestOptions,
         sourceKey: String?,
@@ -131,13 +131,27 @@ final class HTTPClient {
             request.setValue(cookie, forHTTPHeaderField: "Cookie")
         }
 
-        if let body = options.body {
+        if let body = options.body, Self.permitsRequestBody(options.method) {
             request.httpBody = body.data(using: .utf8)
             if request.value(forHTTPHeaderField: "Content-Type") == nil {
                 request.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
             }
         }
         return request
+    }
+
+    /// GET / HEAD 不允许携带请求体。
+    ///
+    /// CFNetwork 碰到「GET + 非空 httpBody」直接失败，错误码是
+    /// NSURLErrorDataLengthExceedsMaximum(-1103)，文案
+    /// 「resource exceeds maximum size」，与响应体积毫无关系，
+    /// 极易误判成「响应太大」。聚合书源普遍写
+    /// {"method":"GET","body":"{}"}，OkHttp（legado）忽略这个 body，
+    /// 这里必须同样忽略，否则整份书源配置一条也拉不下来，
+    /// 表现就是「发现页只剩一个源，其他源全都不出现」。
+    static func permitsRequestBody(_ method: String) -> Bool {
+        let upper = method.uppercased()
+        return upper != "GET" && upper != "HEAD"
     }
 
     /// 单个响应体的硬上限。

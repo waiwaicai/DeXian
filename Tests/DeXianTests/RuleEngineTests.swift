@@ -1180,6 +1180,38 @@ final class RuleEngineTests: XCTestCase {
         XCTAssertThrowsError(try HTTPClient.checkDeclaredSize(response))
     }
 
+    /// GET / HEAD 带 body 会被 CFNetwork 判成 -1103「resource exceeds maximum size」，
+    /// 必须在组装请求时丢掉，否则聚合书源的配置整份拉不下来。
+    func testBodylessMethodsDropRequestBody() throws {
+        var options = HTTPRequestOptions()
+        options.body = "{}"
+        for method in ["GET", "get", "HEAD", "head"] {
+            options.method = method
+            let request = try HTTPClient.buildRequest(
+                urlString: "https://example.com/config.json",
+                options: options,
+                sourceKey: nil,
+                defaultHeaders: [:],
+                base: nil
+            )
+            XCTAssertNil(request.httpBody, method + " 不能携带请求体")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Content-Type"))
+        }
+        options.method = "POST"
+        let post = try HTTPClient.buildRequest(
+            urlString: "https://example.com/config.json",
+            options: options,
+            sourceKey: nil,
+            defaultHeaders: [:],
+            base: nil
+        )
+        XCTAssertEqual(post.httpBody, "{}".data(using: .utf8))
+        XCTAssertEqual(
+            post.value(forHTTPHeaderField: "Content-Type"),
+            "application/x-www-form-urlencoded; charset=UTF-8"
+        )
+    }
+
     /// 分页模式下底部翻页条默认不显示（正文区不该被工具栏挤占）。
     @MainActor
     func testPageFooterIsHiddenByDefault() {
